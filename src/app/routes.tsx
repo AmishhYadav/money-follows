@@ -1,0 +1,79 @@
+// The app's screens (children of the signed-in shell). App.tsx hands them to the router;
+// RouteStack also renders them itself for a screen the router isn't showing (the parent made up
+// under a screen opened from a notification), so loaded screen modules are remembered here.
+//
+// Ownership: this file is edited by the lead only. Feature agents ask for their routes in their
+// report (path, screen module, export name) and the lead registers them.
+
+import type { ComponentType, ReactNode } from 'react';
+import type { RouteObject } from 'react-router';
+import { HomeScreen } from '@/features/home/HomeScreen';
+import { Placeholder } from './Placeholder';
+
+// Every screen but Home loads on first visit. Route-level `lazy` makes the router wait for the
+// chunk while the current screen stays up, instead of the app dropping to a spinner; App.tsx
+// preloads them all once the app has settled, so in practice no tap waits.
+type Loader = () => Promise<Record<string, unknown>>;
+const loaded = new Map<string, Record<string, unknown>>();
+
+const raw = {
+  placeholder: () => import('./Placeholder'),
+} satisfies Record<string, Loader>;
+
+type Key = keyof typeof raw;
+
+/** Every lazy screen's loader; each remembers its module once loaded (the router's and preloadScreens' loads alike). */
+export const loaders = Object.fromEntries(
+  Object.entries(raw).map(([k, load]) => [
+    k,
+    async (): Promise<Record<string, unknown>> => {
+      const m: Record<string, unknown> = await load();
+      loaded.set(k, m);
+      return m;
+    },
+  ]),
+) as Record<Key, Loader>;
+
+interface ScreenRoute {
+  path?: string;
+  index?: true;
+  element?: ReactNode;
+  key?: Key;
+  name?: string;
+}
+
+function lazyRoute(key: Key, name: string): ScreenRoute {
+  return { key, name };
+}
+
+const screens: ScreenRoute[] = [
+  { index: true, element: <HomeScreen /> },
+  { path: 'activity', element: <Placeholder title="Activity" note="Every transaction by day, with search, filters and the review inbox." /> },
+  { path: 'plan', element: <Placeholder title="Plan" note="Budgets, bills and subscriptions, goals and loans." /> },
+  { path: 'insights', element: <Placeholder title="Insights" note="Trends, categories, cash flow and your monthly recap." /> },
+  { path: 'people', element: <Placeholder title="People" note="Who owes you, who you owe, groups and trips." /> },
+  { path: 'accounts', element: <Placeholder title="Accounts" note="Balances, cards and net worth." back /> },
+  { path: 'settings', element: <Placeholder title="Settings" note="Accounts, categories, budgets, automation and privacy." back /> },
+  { path: '*', ...lazyRoute('placeholder', 'NotFound') },
+];
+
+/** The router's child routes. */
+export const appRoutes: RouteObject[] = screens.map(({ path, index, element, key, name }) => {
+  const base = index ? { index: true as const } : { path };
+  if (element) return { ...base, element };
+  return { ...base, lazy: async () => ({ Component: (await loaders[key!]())[name!] as ComponentType }) };
+});
+
+/**
+ * The same routes with elements only, for `useRoutes`: a lazy screen whose module hasn't loaded
+ * yet has no element (RouteStack then shows nothing there rather than waiting).
+ */
+export function syncRoutes(): RouteObject[] {
+  return screens.map(({ path, index, element, key, name }) => {
+    const base = index ? { index: true as const } : { path };
+    if (element) return { ...base, element };
+    const mod = loaded.get(key!);
+    const Component = mod?.[name!] as ComponentType | undefined;
+    return { ...base, element: Component ? <Component /> : null };
+  });
+}

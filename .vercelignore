@@ -1,0 +1,6 @@
+dist
+dev-dist
+qa-shots
+test-results
+supabase/.temp
+*.log

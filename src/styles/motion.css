@@ -1,0 +1,315 @@
+/* ─── Motion primitives (compositor-driven) ───────────────────────────────
+   Keyframes and classes for src/ui/Motion.tsx, Sheet.tsx, Toast.tsx, Lens.tsx and src/ui/fx/*.
+   Only transform and opacity animate here, so the GPU runs them even while React renders.
+   The two exceptions are tiny and isolated: `stroke-dashoffset` (the drawn check, one path) and
+   `grid-template-rows` (rows opening and closing, which has to reflow what sits below).
+   Everything lives in @layer components so a Tailwind utility on the same element still wins.
+   Under Reduce Motion the global rule at the bottom of index.css shortens every animation and
+   transition to 0.01ms; they still fire their end events, which the components wait on. */
+
+@layer components {
+  /* ── Swap: the incoming child scales and fades in (the outgoing one just leaves) ── */
+  .m-swap {
+    animation: m-swap-in 320ms var(--ease-out) backwards;
+  }
+  @keyframes m-swap-in {
+    from { opacity: 0; transform: scale(0.82); }
+  }
+
+  /* ── Burst: a ring grows out of its parent and fades. Resting state is invisible. ── */
+  .m-burst {
+    opacity: 0;
+    animation: m-burst 650ms var(--ease-out);
+  }
+  @keyframes m-burst {
+    from { opacity: 0.55; transform: scale(0.7); }
+    to { opacity: 0; transform: scale(1.9); }
+  }
+
+  /* ── DrawCheck: the path has pathLength="1"; a dash of 1 followed by a gap of 2 never
+        leaves a stray round cap at the far end while it is hidden. ── */
+  .m-draw {
+    stroke-dasharray: 1 2;
+    animation: m-draw 420ms var(--ease-out) backwards;
+  }
+  @keyframes m-draw {
+    from { stroke-dashoffset: 1; opacity: 0; }
+    to { stroke-dashoffset: 0; opacity: 1; }
+  }
+
+  /* ── Collapse / ExitRow: grid rows 0fr ↔ 1fr with a clipping inner box ── */
+  .m-collapse {
+    display: grid;
+    grid-template-rows: 1fr;
+  }
+  .m-collapse-box {
+    min-height: 0;
+    overflow: hidden;
+  }
+  .m-collapse-in {
+    animation:
+      m-rows-in 360ms var(--ease-out-expo) backwards,
+      m-fade-from 240ms var(--ease-out) 60ms backwards;
+  }
+  .m-collapse-out {
+    animation:
+      m-rows-out 320ms var(--ease-out-expo) forwards,
+      m-fade-to 160ms var(--ease-out) forwards;
+  }
+  @keyframes m-rows-in {
+    from { grid-template-rows: 0fr; }
+  }
+  @keyframes m-rows-out {
+    to { grid-template-rows: 0fr; }
+  }
+  @keyframes m-fade-from {
+    from { opacity: 0; }
+  }
+  @keyframes m-fade-to {
+    to { opacity: 0; }
+  }
+
+  /* ── Toast: rises (or drops, inside a sheet) with a short spring; leaves faster ── */
+  .m-toast-in {
+    animation:
+      m-toast-rise 400ms var(--ease-spring-snappy) backwards,
+      m-fade-from 200ms var(--ease-out) backwards;
+  }
+  .m-toast-out {
+    pointer-events: none;
+    animation: m-toast-out 180ms var(--ease-ios-in) forwards;
+  }
+  @keyframes m-toast-rise {
+    from { transform: translate3d(0, var(--m-from, 22px), 0) scale(0.94); }
+  }
+  @keyframes m-toast-out {
+    to { opacity: 0; transform: translate3d(0, var(--m-to, 10px), 0) scale(0.97); }
+  }
+
+  /* ── Pop: a thing that appears by scaling up (an uploaded photo) and leaves by shrinking ── */
+  .m-pop-in {
+    animation:
+      m-pop-scale 430ms var(--ease-spring-snappy) backwards,
+      m-fade-from 220ms var(--ease-out) backwards;
+  }
+  .m-pop-out {
+    pointer-events: none;
+    animation: m-pop-out 180ms var(--ease-ios-in) forwards;
+  }
+  @keyframes m-pop-scale {
+    from { transform: scale(0.85); }
+  }
+  @keyframes m-pop-out {
+    to { opacity: 0; transform: scale(0.85); }
+  }
+
+  /* A label that pops when its choice becomes the chosen one. */
+  .m-pop {
+    animation: m-pop 360ms var(--ease-out);
+  }
+  @keyframes m-pop {
+    0% { transform: scale(0.9); }
+    50% { transform: scale(1.06); }
+    100% { transform: scale(1); }
+  }
+
+  /* ── Lens: one sliding highlight (see Lens.tsx). JS writes transform/width/height. ── */
+  .m-lens {
+    position: absolute;
+    top: 0;
+    left: 0;
+    opacity: 0;
+    pointer-events: none;
+    will-change: transform;
+    transition:
+      transform 430ms var(--ease-spring-snappy),
+      width 430ms var(--ease-spring-snappy),
+      height 430ms var(--ease-spring-snappy),
+      opacity 150ms var(--ease-out),
+      background-color 200ms var(--ease-out),
+      scale 200ms var(--ease-out);
+  }
+  .m-lens[data-on='1'] {
+    opacity: 1;
+  }
+
+  /* ── Progress bars (budgets, goals): slide in from the left once, then follow the value ── */
+  .m-progress {
+    transition: transform 600ms var(--ease-out-expo);
+    animation: m-progress-in 1100ms var(--ease-out-expo) 150ms backwards;
+  }
+  @keyframes m-progress-in {
+    from { transform: translateX(-100%); }
+  }
+
+  /* ── ProgressBar fill: the same full-width fill slid left, filling in the first time ── */
+  .m-fill {
+    transition:
+      transform 600ms var(--ease-out-expo),
+      background-color 300ms var(--ease-out);
+    animation: m-progress-in 900ms var(--ease-out-expo) 80ms backwards;
+  }
+
+  /* ── Ring: the dash offset follows the value (Ring.tsx starts it empty for one frame) ── */
+  .m-ring {
+    transition: stroke-dashoffset 900ms var(--ease-out-expo);
+  }
+
+  /* ── Check3: the box pops when ticked; its check draws in (m-draw) and fades out when unticked ── */
+  .m-check-pop {
+    animation: m-check-pop 380ms var(--ease-out);
+  }
+  @keyframes m-check-pop {
+    0% { transform: scale(0.8); }
+    55% { transform: scale(1.08); }
+    100% { transform: scale(1); }
+  }
+  .m-check-path {
+    stroke-dasharray: 1 2;
+    transition:
+      stroke-dashoffset 300ms var(--ease-out),
+      opacity 300ms var(--ease-out);
+  }
+
+  /* ── Switch knob: slides on the snappy spring ── */
+  .m-knob {
+    transition:
+      transform 430ms var(--ease-spring-snappy),
+      background-color 300ms var(--ease-out);
+  }
+
+  /* ── Calendar period change: the new period slides in from the side it came from ── */
+  .m-period {
+    animation: m-period-in 260ms var(--ease-out) backwards;
+  }
+  @keyframes m-period-in {
+    from { opacity: 0; transform: translate3d(calc(var(--m-dir, 0) * 24px), 0, 0); }
+  }
+
+  /* ── RollingAmount: each digit is a column of 0–9 that slides to its value ── */
+  .m-roll {
+    display: inline-flex;
+    white-space: nowrap;
+  }
+  .m-roll-cell {
+    display: inline-block;
+    height: 1lh;
+    overflow: hidden;
+    /* The column is clipped by the cell; the mask fades its top and bottom while it moves. */
+    -webkit-mask: linear-gradient(transparent, #000 18%, #000 82%, transparent);
+    mask: linear-gradient(transparent, #000 18%, #000 82%, transparent);
+  }
+  .m-roll-col {
+    display: flex;
+    flex-direction: column;
+    transform: translate3d(0, calc(var(--d, 0) * -1lh), 0);
+    transition: transform 720ms var(--ease-spring);
+  }
+  .m-roll-col > span {
+    height: 1lh;
+  }
+
+  /* ── New row wash: a brief category-colour glow behind a just-added row ── */
+  .m-wash {
+    position: relative;
+  }
+  .m-wash::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: color-mix(in oklab, var(--c, var(--tint-fill)) 18%, transparent);
+    opacity: 0;
+    animation: m-wash 1400ms var(--ease-out) 120ms;
+    pointer-events: none;
+  }
+  @keyframes m-wash {
+    0% { opacity: 0; }
+    18% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+
+  /* ── A soft pulse when something crosses a threshold (a budget at 80%) ── */
+  .m-nudge {
+    animation: m-nudge 520ms var(--ease-out);
+  }
+  @keyframes m-nudge {
+    0% { transform: scale(1); }
+    35% { transform: scale(1.035); }
+    100% { transform: scale(1); }
+  }
+
+  /* ── The number a flight lands on: a small bump as the pill arrives ── */
+  .m-land {
+    animation: m-land 460ms var(--ease-spring-snappy);
+  }
+  @keyframes m-land {
+    0% { transform: scale(1); }
+    30% { transform: scale(1.045); }
+    100% { transform: scale(1); }
+  }
+
+  /* ── LiquidFill: the wave strip slides sideways forever inside its clip; the level is a transform ── */
+  .m-liquid-level {
+    transition: transform 1200ms var(--ease-out-expo);
+  }
+  .m-liquid-wave {
+    animation: m-wave 3.2s linear infinite;
+  }
+  .m-liquid-wave-2 {
+    animation: m-wave 4.6s linear infinite reverse;
+  }
+  @keyframes m-wave {
+    to { transform: translate3d(var(--wave, -100px), 0, 0); }
+  }
+
+  /* ── Bloom: soft particles radiate out from the centre and fade (goal reached) ── */
+  .m-bloom {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: visible;
+  }
+  .m-bloom > span {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: var(--s, 10px);
+    height: var(--s, 10px);
+    margin: calc(var(--s, 10px) / -2) 0 0 calc(var(--s, 10px) / -2);
+    border-radius: 9999px;
+    background: var(--c, var(--tint-fill));
+    opacity: 0;
+    animation: m-bloom var(--t, 900ms) var(--ease-out-expo) var(--delay, 0ms) forwards;
+  }
+  @keyframes m-bloom {
+    0% { opacity: 0; transform: translate3d(0, 0, 0) scale(0.4); }
+    12% { opacity: 1; }
+    100% { opacity: 0; transform: translate3d(var(--x, 0), var(--y, 0), 0) scale(1); }
+  }
+  /* The glow ring that swells behind the bloom. */
+  .m-halo {
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    background: radial-gradient(closest-side, color-mix(in oklab, var(--c, var(--tint-fill)) 45%, transparent), transparent);
+    opacity: 0;
+    animation: m-halo 1100ms var(--ease-out) forwards;
+    pointer-events: none;
+  }
+  @keyframes m-halo {
+    0% { opacity: 0; transform: scale(0.6); }
+    30% { opacity: 1; }
+    100% { opacity: 0; transform: scale(1.8); }
+  }
+
+  /* ── Charts: bars grow up (staggered with --i), lines draw (pathLength="1") ── */
+  .m-bar {
+    transform-origin: 50% 100%;
+    animation: grow-up 640ms var(--ease-out-expo) calc(var(--i, 0) * 20ms) backwards;
+  }
+  .m-line {
+    stroke-dasharray: 1 2;
+    animation: m-draw 900ms var(--ease-out) backwards;
+  }
+}

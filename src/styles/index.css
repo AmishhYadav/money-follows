@@ -1,0 +1,520 @@
+@import 'tailwindcss';
+/* Liquid glass for floating chrome (glass.css) and compositor-driven motion (motion.css). */
+@import './glass.css';
+@import './motion.css';
+
+/* ─── Design tokens ────────────────────────────────────────────────────────
+   Money Follows: iOS 26 "liquid glass" (see DESIGN.md). Grouped-background canvas, solid
+   white/graphite cards for content, real glass only on floating chrome. SF Pro for text and
+   SF Rounded for every amount (system fonts: nothing to download on Apple devices).
+   Colour has three jobs: category identity ([data-c]), money direction (income green),
+   status (good/warn/bad, always with an icon and a word). One brand tint for interaction,
+   chosen per [data-tint]. Every colour resolves per colour-scheme through light-dark(). */
+
+@theme {
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', 'Segoe UI', Roboto, sans-serif;
+  --font-rounded: ui-rounded, 'SF Pro Rounded', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: system-ui, -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, monospace;
+
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+
+  /* iOS text styles at the default size (17pt body on iPhone, 16px on Mac). */
+  --text-large: 2rem;
+  --text-large--line-height: 1.12;
+  --text-title1: 1.65rem;
+  --text-title1--line-height: 1.16;
+  --text-title2: 1.3rem;
+  --text-title2--line-height: 1.22;
+  --text-title3: 1.18rem;
+  --text-title3--line-height: 1.26;
+  --text-headline: 1rem;
+  --text-headline--line-height: 1.32;
+  --text-body: 1rem;
+  --text-body--line-height: 1.32;
+  --text-callout: 0.941rem;
+  --text-callout--line-height: 1.34;
+  --text-subhead: 0.882rem;
+  --text-subhead--line-height: 1.34;
+  --text-footnote: 0.765rem;
+  --text-footnote--line-height: 1.38;
+  --text-caption: 0.706rem;
+  --text-caption--line-height: 1.33;
+  --text-caption2: 0.647rem;
+  --text-caption2--line-height: 1.27;
+
+  --spacing: 4px;
+
+  /* Canvas, cards, ink. AA everywhere: ink-2 ≥ 6:1 and ink-3 ≥ 4.5:1 on both canvas and card. */
+  --color-bg: light-dark(#f2f2f7, #000000);
+  --color-surface: light-dark(#ffffff, #1c1c1e);
+  --color-surface-2: light-dark(#ececf1, #2c2c2e);
+  --color-elevated: light-dark(#f2f2f7, #1c1c1e);
+  --color-ink: light-dark(#0b0b0f, #ffffff);
+  --color-ink-2: light-dark(#55555b, #aeaeb2);
+  --color-ink-3: light-dark(#6c6c71, #8e8e93);
+  --color-line: light-dark(#e3e3e8, #2f2f33);
+  --color-line-strong: light-dark(#c9c9cf, #48484c);
+  --color-hairline: light-dark(rgb(60 60 67 / 0.2), rgb(84 84 88 / 0.55));
+  --color-press: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.07));
+  --color-thumb: light-dark(#ffffff, #636366);
+  --color-edge: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
+
+  /* Brand tint (interactive states, links, selected controls). Default indigo; see [data-tint]. */
+  --color-tint: var(--tint);
+  --color-tint-fill: var(--tint-fill);
+  --color-tint-soft: var(--tint-soft);
+  --color-on-tint: var(--on-tint);
+
+  /* Money direction. Expenses stay ink (no red for ordinary spending); income is green with a "+". */
+  --color-income: light-dark(#1f7a37, #32d74b);
+  --color-income-soft: light-dark(#e3f5e7, #11331a);
+
+  /* Status, always with an icon and a word. */
+  --color-good: light-dark(#1f7a37, #32d74b);
+  --color-good-soft: light-dark(#e3f5e7, #11331a);
+  --color-warn: light-dark(#a35a00, #ffb340);
+  --color-warn-soft: light-dark(#fff1dc, #3a2706);
+  --color-bad: light-dark(#d1242f, #ff6961);
+  --color-bad-soft: light-dark(#fde7e8, #3d1416);
+  /* Solid fills under white text (badges, swipe actions): ≥ 4.5:1 in both schemes. */
+  --color-good-fill: #1f7a37;
+  --color-bad-fill: #d1242f;
+  --color-warn-fill: #a35a00;
+
+  /* Toasts are glass-dark pills in both schemes. */
+  --color-toast: light-dark(rgb(28 28 30 / 0.92), rgb(58 58 60 / 0.92));
+  --color-on-toast: #ffffff;
+
+  /* Atmosphere (ambient canvas glow behind heroes and Welcome). Never text or control fills. */
+  --color-orb-mint: light-dark(#bdeee6, #0d3b36);
+  --color-orb-peach: light-dark(#ffd9bd, #3f2410);
+  --color-orb-lavender: light-dark(#d9d6ff, #23214d);
+  --color-orb-sky: light-dark(#c9e6ff, #0e2c47);
+  --color-orb-rose: light-dark(#ffd3dc, #401520);
+
+  /* Concentric radii (iOS 26): inner = outer − padding. */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-card: 22px;
+  --radius-hero: 28px;
+  --radius-sheet: 34px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  /* iOS curves. `ios`: push/pop and sheets rising, ~460–500ms. `ios-in`: things leaving, ~260ms. */
+  --ease-ios: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-ios-in: cubic-bezier(0.32, 0, 0.67, 0);
+  /* Springs sampled into linear() (SwiftUI response / damping). Pair each with its duration:
+     `spring`: 680ms, ~6% overshoot (glass lens, the record flight landing).
+     `spring-snappy`: 430ms, no visible overshoot (small thumbs, keypad digits). */
+  --ease-spring: linear(0, 0.0289, 0.1025, 0.2043, 0.3205, 0.4407, 0.5572, 0.6646, 0.7598, 0.8409, 0.9076, 0.9603, 1.0002, 1.0287, 1.0475, 1.0583, 1.0629, 1.0627, 1.0591, 1.0534, 1.0463, 1.0388, 1.0312, 1.0242, 1.0178, 1.0122, 1.0076, 1.0039, 1.001, 0.9989, 0.9975, 0.9966, 0.9961, 0.996, 0.9961, 0.9964, 0.9969, 0.9973, 0.9978, 0.9983, 1);
+  --ease-spring-snappy: linear(0, 0.0197, 0.07, 0.1395, 0.2199, 0.3049, 0.3898, 0.4717, 0.5482, 0.6183, 0.6813, 0.7369, 0.7854, 0.8271, 0.8626, 0.8924, 0.9171, 0.9374, 0.9538, 0.9669, 0.9773, 0.9854, 0.9915, 0.9961, 0.9995, 1.0018, 1.0034, 1.0043, 1.0048, 1.005, 1.0049, 1.0047, 1.0044, 1.004, 1.0036, 1.0031, 1.0027, 1.0023, 1.002, 1.0016, 1);
+}
+
+/* Dark variant that respects both the system setting and a manual override. */
+@custom-variant dark {
+  &:where([data-theme='dark'], [data-theme='dark'] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme='light']), :root:not([data-theme='light']) *) {
+      @slot;
+    }
+  }
+}
+
+/* ─── Brand tint ───────────────────────────────────────────────────────────
+   Picked at the design hold point; the others stay for Settings → Appearance.
+   --tint: text/icons (≥ 4.5:1 on canvas and card) · --tint-fill: filled buttons ·
+   --tint-soft: selected backgrounds · --on-tint: text on --tint-fill. */
+:root,
+:root[data-tint='indigo'] {
+  --tint: light-dark(#4f4bd0, #8d8aff);
+  --tint-fill: light-dark(#5856d6, #6e6bff);
+  --tint-soft: light-dark(#ebeafc, #232147);
+  --on-tint: #ffffff;
+}
+:root[data-tint='blue'] {
+  --tint: light-dark(#0062d1, #4da3ff);
+  --tint-fill: light-dark(#0a6be0, #0a84ff);
+  --tint-soft: light-dark(#e3effd, #0b2746);
+  --on-tint: #ffffff;
+}
+:root[data-tint='mint'] {
+  --tint: light-dark(#0b7570, #4fd8cc);
+  --tint-fill: light-dark(#0b7a75, #1fa89d);
+  --tint-soft: light-dark(#dff3f1, #0b302d);
+  --on-tint: #ffffff;
+}
+:root[data-tint='ink'] {
+  --tint: light-dark(#0b0b0f, #ffffff);
+  --tint-fill: light-dark(#0b0b0f, #ffffff);
+  --tint-soft: light-dark(#ececf1, #2c2c2e);
+  --on-tint: light-dark(#ffffff, #0b0b0f);
+}
+
+/* ─── Category palette (iOS system colours) ────────────────────────────────
+   --c: dots, bars, chart marks, icon plates · --c-soft: soft plates and washes ·
+   --c-ink: text on --c-soft (AA) · --c-on: glyphs/text on a solid --c. */
+[data-c] {
+  --c-soft: color-mix(in oklab, var(--c) 16%, var(--color-surface));
+  --c-ink: light-dark(color-mix(in oklab, var(--c) 62%, #000), color-mix(in oklab, var(--c) 70%, #fff));
+  --c-on: #ffffff;
+}
+[data-c='red'] { --c: light-dark(#ff3b30, #ff453a); }
+[data-c='orange'] { --c: light-dark(#ff9500, #ff9f0a); }
+[data-c='yellow'] { --c: light-dark(#ffcc00, #ffd60a); --c-on: #3a2f00; }
+[data-c='green'] { --c: light-dark(#34c759, #30d158); }
+[data-c='mint'] { --c: light-dark(#00c7be, #63e6e2); --c-on: light-dark(#ffffff, #00302d); }
+[data-c='teal'] { --c: light-dark(#30b0c7, #40cbe0); }
+[data-c='cyan'] { --c: light-dark(#32ade6, #64d2ff); --c-on: light-dark(#ffffff, #002a3d); }
+[data-c='blue'] { --c: light-dark(#007aff, #0a84ff); }
+[data-c='indigo'] { --c: light-dark(#5856d6, #5e5ce6); }
+[data-c='purple'] { --c: light-dark(#af52de, #bf5af2); }
+[data-c='pink'] { --c: light-dark(#ff2d55, #ff375f); }
+[data-c='brown'] { --c: light-dark(#a2845e, #ac8e68); }
+[data-c='gray'] { --c: light-dark(#8e8e93, #98989d); }
+
+/* ─── Base ─────────────────────────────────────────────────────────────── */
+:root {
+  color-scheme: light dark;
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --tabbar-h: 62px;
+  --nav-h: 52px;
+}
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+
+html {
+  font-size: 16px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  background: var(--color-bg);
+}
+@media (pointer: coarse) {
+  html { font-size: var(--dynamic-type, 17px); }
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 1rem;
+  line-height: 1.32;
+  letter-spacing: -0.004em;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-kerning: normal;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: hidden;
+}
+
+/* Plain CSS here lives in the base layer: unlayered rules would beat every Tailwind
+   utility (outline-none, text-*, rounded-*) whatever their specificity. */
+@layer base {
+  button,
+  a,
+  [role='button'],
+  [role='tab'],
+  label {
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+    letter-spacing: inherit;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-ink-3);
+    opacity: 1;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-tint);
+    outline-offset: 2px;
+  }
+  :is(h1, h2, h3, h4, h5, h6, main, section, div, form)[tabindex='-1']:focus-visible {
+    outline: none;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--color-tint) 26%, transparent);
+  }
+
+  h1, h2, h3 { text-wrap: balance; }
+  p { text-wrap: pretty; }
+}
+
+/* Tabular numerals for dates, counts and small figures. */
+.num {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.005em;
+}
+
+/* ─── Type ────────────────────────────────────────────────────────────── */
+/* Large titles and headlines: SF Pro Display, bold, tight. */
+@utility type-display {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: -0.021em;
+}
+/* Every amount: SF Rounded, tabular, so digits don't jitter as numbers roll. */
+@utility num-money {
+  font-family: var(--font-rounded);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+/* Hero amounts: SF Rounded semibold, very tight. */
+@utility num-display {
+  font-family: var(--font-rounded);
+  font-weight: 600;
+  letter-spacing: -0.035em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ─── Surfaces ────────────────────────────────────────────────────────── */
+/* Nav bar once scrolled (one of the ≤3 real-glass layers). */
+@utility material {
+  background: light-dark(rgb(242 242 247 / 0.72), rgb(0 0 0 / 0.62));
+  -webkit-backdrop-filter: blur(20px) saturate(1.8);
+  backdrop-filter: blur(20px) saturate(1.8);
+}
+@utility material-edge {
+  box-shadow:
+    0 0 0 0.5px var(--color-edge),
+    0 1px 1px light-dark(rgb(0 0 0 / 0.04), rgb(0 0 0 / 0.3)),
+    0 12px 32px -14px light-dark(rgb(0 0 0 / 0.22), rgb(0 0 0 / 0.7));
+}
+/* Content card: solid, so numbers stay crisp. */
+@utility card {
+  background: var(--color-surface);
+  border-radius: var(--radius-card);
+  box-shadow:
+    0 0 0 0.5px var(--color-edge),
+    0 1px 2px light-dark(rgb(0 0 0 / 0.03), rgb(0 0 0 / 0)),
+    0 10px 28px -18px light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0));
+}
+@utility card-flat {
+  background: var(--color-surface);
+  border-radius: var(--radius-card);
+  box-shadow: 0 0 0 0.5px var(--color-edge);
+}
+/* The one hero on a screen: bigger radius, a touch more lift. */
+@utility hero {
+  background: var(--color-surface);
+  border-radius: var(--radius-hero);
+  box-shadow:
+    0 0 0 0.5px var(--color-edge),
+    0 1px 2px light-dark(rgb(0 0 0 / 0.03), rgb(0 0 0 / 0)),
+    0 22px 44px -28px light-dark(rgb(0 0 0 / 0.26), rgb(0 0 0 / 0));
+}
+@utility hairline-b {
+  box-shadow: inset 0 -0.5px 0 0 var(--color-hairline);
+}
+@utility pressable {
+  transition:
+    transform 220ms var(--ease-out),
+    background-color 180ms var(--ease-out),
+    opacity 180ms var(--ease-out);
+  &:active:not(:disabled) {
+    transform: scale(0.97);
+    transition-duration: 90ms;
+  }
+}
+@utility no-scrollbar {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
+}
+
+/* Ambient canvas glow behind the top of a screen (static paint, no animation, no blur).
+   Set --amb-a / --amb-b to colours; defaults follow the tint. */
+@utility ambient {
+  position: relative;
+  isolation: isolate;
+  &::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: calc(-1 * var(--sat) - 40px) -20% auto -20%;
+    height: 420px;
+    pointer-events: none;
+    background:
+      radial-gradient(48% 60% at 22% 30%, color-mix(in oklab, var(--amb-a, var(--tint-fill)) 22%, transparent), transparent 70%),
+      radial-gradient(44% 56% at 82% 18%, color-mix(in oklab, var(--amb-b, var(--color-orb-mint)) 60%, transparent), transparent 72%);
+  }
+}
+
+/* ─── Components ──────────────────────────────────────────────────────── */
+@layer components {
+  .section-gap { margin-top: 1.75rem; }
+
+  /* Small label above a group: sentence case, muted. */
+  .eyebrow {
+    font-size: var(--text-footnote);
+    line-height: var(--text-footnote--line-height);
+    font-weight: 500;
+    color: var(--color-ink-2);
+    letter-spacing: 0;
+  }
+
+  /* Category icon plate: a filled glyph on the category's colour, iOS Settings style. */
+  .cat-plate {
+    display: grid;
+    place-items: center;
+    flex: none;
+    background: var(--c, var(--color-surface-2));
+    color: var(--c-on, var(--color-ink));
+  }
+  .cat-plate-soft {
+    display: grid;
+    place-items: center;
+    flex: none;
+    background: var(--c-soft, var(--color-surface-2));
+    color: var(--c-ink, var(--color-ink));
+  }
+}
+
+/* ─── Screen chrome ───────────────────────────────────────────────────── */
+.screen-bottom-pad {
+  padding-bottom: calc(var(--sab) + var(--tabbar-h) + 40px);
+}
+@media (min-width: 1024px) {
+  .screen-bottom-pad { padding-bottom: 56px; }
+}
+
+/* ─── Screens (src/app/RouteStack.tsx) ─────────────────────────────────────
+   The screen on top is in the normal flow and owns the window scroll. The one underneath is
+   pinned in a fixed container scrolled to where it was, shown during a slide or edge swipe.
+   RouteStack and useEdgeSwipe move them with the Web Animations API. */
+:root { --page-left: 0px; }
+@media (min-width: 1024px) {
+  :root { --page-left: 260px; }
+}
+.route-stack { overflow-x: clip; }
+.route-page {
+  min-height: 100dvh;
+  background: var(--color-bg);
+  isolation: isolate;
+}
+.route-page[data-role='current'] { position: relative; z-index: 2; }
+.route-page[data-role='under'],
+.route-page[data-role='leaving'] {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: var(--page-left);
+  right: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.route-page[data-role='under'] { z-index: 0; visibility: hidden; }
+.route-page[data-role='under'][data-show],
+.route-page[data-role='under'][data-leaving] { visibility: visible; }
+.route-page[data-role='leaving'] { z-index: 3; }
+.route-page[data-role='hidden'] { display: none; }
+.route-dim {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: var(--page-left);
+  right: 0;
+  z-index: 1;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  background: light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.45));
+}
+.route-dim[data-show] { visibility: visible; }
+.route-page[data-entering='push'],
+.route-page[data-leaving='pop'],
+.route-page[data-swiping] {
+  box-shadow: -0.5px 0 0 var(--color-hairline), -18px 0 40px -14px light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.6));
+}
+
+/* ─── Theme switch (View Transitions API, Settings → Appearance) ──────── */
+:root[data-nav='theme']::view-transition-old(root),
+:root[data-nav='theme']::view-transition-new(root) { animation-duration: 450ms; animation-timing-function: var(--ease-in-out); }
+.vt-chrome { view-transition-name: chrome; }
+::view-transition-group(chrome) { animation: none; }
+
+/* ─── Small keyframes ─────────────────────────────────────────────────── */
+@keyframes rise {
+  from { opacity: 0; transform: translate3d(0, 10px, 0); }
+}
+@keyframes fade-in {
+  from { opacity: 0; }
+}
+@keyframes grow-up {
+  from { transform: scaleY(0); }
+}
+@keyframes orb-drift-a {
+  to { transform: translate3d(-6%, 5%, 0) scale(1.06); }
+}
+@keyframes orb-drift-b {
+  to { transform: translate3d(7%, -4%, 0) scale(0.95); }
+}
+@keyframes mf-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+@keyframes live-ring {
+  0% { transform: scale(1); opacity: 0.55; }
+  80%, 100% { transform: scale(2.6); opacity: 0; }
+}
+@layer components {
+  .live-dot::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: inherit;
+    animation: live-ring 1.8s var(--ease-out) infinite;
+  }
+}
+@keyframes mf-shimmer {
+  from { background-position: -200% 0; }
+  to { background-position: 200% 0; }
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--color-surface-2) 25%, color-mix(in oklab, var(--color-surface-2) 55%, var(--color-surface)) 50%, var(--color-surface-2) 75%);
+  background-size: 200% 100%;
+  animation: mf-shimmer 1.4s linear infinite;
+  border-radius: 8px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

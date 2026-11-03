@@ -1,0 +1,497 @@
+/* ─── Liquid glass ─────────────────────────────────────────────────────────
+   See DESIGN.md "Liquid glass". Glass is chrome, content is solid.
+
+   Real glass (a backdrop-filter) is only on floating chrome: the tab capsule, the + button, the
+   scrolled nav bar (`material` in index.css), sheet headers, menus and toasts. At most three of
+   them are on screen at once. Repeated elements (keypad keys, chips, segmented thumbs) use
+   static glass: a gradient, a rim and a specular highlight with no blur, which costs nothing.
+
+   Safari draws no SVG refraction, so the recipe is: translucent fill + blur + saturate, a 1px
+   gradient rim (mask-cut), a soft specular sheen near the top, and a short drop shadow.
+   Blur values are written out in full: custom properties inside -webkit-backdrop-filter are not
+   reliable in WebKit. Nothing here animates filter, backdrop-filter, box-shadow or layout; presses
+   scale the element and fade in a brighter layer.
+   Neutral glass, no colour cast (iOS greys). light-dark() follows color-scheme, so the manual
+   [data-theme] override works. In @layer components so a Tailwind utility still wins. */
+
+@layer components {
+  /* ── Shared glass tokens ─────────────────────────────────────────────── */
+  :root {
+    --glass-fill: light-dark(rgb(250 250 252 / 0.62), rgb(30 30 32 / 0.6));
+    --glass-fill-dense: light-dark(rgb(250 250 252 / 0.8), rgb(36 36 38 / 0.78));
+    --rim-hi: light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.42));
+    --rim-mid: light-dark(rgb(255 255 255 / 0.42), rgb(255 255 255 / 0.14));
+    --rim-lo: light-dark(rgb(255 255 255 / 0.1), rgb(255 255 255 / 0.04));
+    --rim-glint: light-dark(rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.18));
+    --sheen: light-dark(rgb(255 255 255 / 0.6), rgb(255 255 255 / 0.11));
+    --glass-shade: light-dark(rgb(0 0 0 / 0.08), rgb(0 0 0 / 0.34));
+    --glass-drop: light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.62));
+    --glass-hair: light-dark(rgb(0 0 0 / 0.07), rgb(255 255 255 / 0.08));
+  }
+
+  /* Rim + sheen, shared by every real-glass pane: add `glass-rim` to a positioned element. */
+  .glass-rim::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(158deg, var(--rim-hi) 0%, var(--rim-mid) 24%, var(--rim-lo) 56%, var(--rim-lo) 82%, var(--rim-glint) 100%);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+  .glass-rim::after {
+    content: '';
+    position: absolute;
+    inset: 1px;
+    z-index: 0;
+    border-radius: inherit;
+    background: radial-gradient(ellipse 62% 78% at 50% 0%, var(--sheen), transparent 100%);
+    pointer-events: none;
+  }
+
+  /* ── Real glass pane (sheet headers, menus, popovers) ───────────────── */
+  .glass {
+    position: relative;
+    isolation: isolate;
+    background: var(--glass-fill);
+    -webkit-backdrop-filter: blur(18px) saturate(1.8);
+    backdrop-filter: blur(18px) saturate(1.8);
+    box-shadow:
+      0 0 0 0.5px var(--glass-hair),
+      inset 0 -8px 10px -8px var(--glass-shade),
+      0 1px 2px var(--glass-shade),
+      0 18px 36px -16px var(--glass-drop);
+  }
+  /* Denser glass for menus over busy content: labels stay AA over anything. */
+  .glass-dense {
+    background: var(--glass-fill-dense);
+  }
+
+  /* ── Static glass (keypad keys, chips): no blur, same light ─────────── */
+  .glass-static {
+    position: relative;
+    isolation: isolate;
+    background: linear-gradient(180deg, light-dark(rgb(255 255 255 / 0.96), rgb(255 255 255 / 0.12)), light-dark(rgb(255 255 255 / 0.72), rgb(255 255 255 / 0.06)));
+    box-shadow:
+      0 0 0 0.5px var(--glass-hair),
+      inset 0 1px 0 light-dark(rgb(255 255 255 / 1), rgb(255 255 255 / 0.14)),
+      inset 0 -1px 0 light-dark(rgb(0 0 0 / 0.04), rgb(0 0 0 / 0.25)),
+      0 1px 2px light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.3));
+  }
+  /* Pressed: a brighter layer fades in; the element itself scales (pressable / glass-press). */
+  .glass-static::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.12));
+    opacity: 0;
+    transition: opacity 220ms var(--ease-out);
+    pointer-events: none;
+  }
+  .glass-static:active::after,
+  .glass-static[data-pressed]::after {
+    opacity: 1;
+    transition-duration: 60ms;
+  }
+
+  /* Glass elements swell a little when pressed (iOS 26), on the snappy spring. */
+  .glass-press {
+    transition: transform 430ms var(--ease-spring-snappy);
+  }
+  .glass-press:active:not(:disabled),
+  .glass-press[data-pressed] {
+    transform: scale(1.06);
+    transition-duration: 160ms;
+  }
+
+  /* ── The + button (iPhone): the primary action, tinted glass ─────────── */
+  .fab {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    place-items: center;
+    width: var(--tabbar-h);
+    height: var(--tabbar-h);
+    border-radius: 9999px;
+    color: var(--on-tint);
+    background: color-mix(in oklab, var(--tint-fill) 88%, transparent);
+    -webkit-backdrop-filter: blur(14px) saturate(1.6);
+    backdrop-filter: blur(14px) saturate(1.6);
+    box-shadow:
+      0 0 0 0.5px light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.1)),
+      inset 0 -8px 12px -8px rgb(0 0 0 / 0.25),
+      0 2px 4px light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.4)),
+      0 16px 30px -12px color-mix(in oklab, var(--tint-fill) 55%, light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8)));
+    -webkit-touch-callout: none;
+    transition: transform 430ms var(--ease-spring-snappy);
+  }
+  .fab::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(160deg, rgb(255 255 255 / 0.7) 0%, rgb(255 255 255 / 0.18) 30%, transparent 60%, rgb(255 255 255 / 0.22) 100%);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+  .fab::after {
+    content: '';
+    position: absolute;
+    inset: 1px;
+    border-radius: inherit;
+    background: radial-gradient(ellipse 70% 60% at 50% 8%, rgb(255 255 255 / 0.42), transparent 100%);
+    pointer-events: none;
+  }
+  .fab > * {
+    position: relative;
+    z-index: 1;
+  }
+  .fab:active,
+  .fab[data-pressed] {
+    transform: scale(1.08);
+    transition-duration: 160ms;
+  }
+  /* The Ink tint has a white fab in dark mode: its shadow stays neutral. */
+  :root[data-tint='ink'] .fab::after {
+    background: radial-gradient(ellipse 70% 60% at 50% 8%, light-dark(rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.6)), transparent 100%);
+  }
+
+  /* ── Tab capsule (iPhone): tokens shared by the pane, the lens and the tabs ── */
+  .tab-dock {
+    /* Tab geometry is set inline from useTabLens.ts; these are the same numbers as a fallback. */
+    --tab-w: 56px;
+    --tab-gap: 0px;
+    --tab-pad: 4px;
+    /* The lens: a lighter drop of glass behind the current tab. */
+    --lens-top: light-dark(rgb(255 255 255 / 0.96), rgb(255 255 255 / 0.2));
+    --lens-bot: light-dark(rgb(255 255 255 / 0.68), rgb(255 255 255 / 0.09));
+    --lens-rim-hi: light-dark(rgb(255 255 255 / 1), rgb(255 255 255 / 0.46));
+    --lens-rim-lo: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.06));
+    --lens-edge: light-dark(rgb(0 0 0 / 0.07), rgb(255 255 255 / 0.06));
+    --lens-drop: light-dark(rgb(0 0 0 / 0.24), rgb(0 0 0 / 0.5));
+    --lens-lift: light-dark(rgb(255 255 255 / 0.9), rgb(255 255 255 / 0.13));
+    /* The ring that cuts a badge out of the icon; matches whatever is behind it. */
+    --ring: light-dark(rgb(246 246 248), rgb(40 40 42));
+    --ring-lit: light-dark(rgb(255 255 255), rgb(58 58 60));
+  }
+
+  .tab-glass {
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    pointer-events: none;
+    background: var(--glass-fill);
+    -webkit-backdrop-filter: blur(16px) saturate(1.8) brightness(1.04);
+    backdrop-filter: blur(16px) saturate(1.8) brightness(1.04);
+    box-shadow:
+      0 0 0 0.5px var(--glass-hair),
+      inset 0 -9px 10px -9px var(--glass-shade),
+      0 1px 2px var(--glass-shade),
+      0 16px 32px -14px var(--glass-drop);
+  }
+  :root[data-theme='dark'] .tab-glass {
+    -webkit-backdrop-filter: blur(16px) saturate(1.8) brightness(0.86);
+    backdrop-filter: blur(16px) saturate(1.8) brightness(0.86);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme='light']) .tab-glass {
+      -webkit-backdrop-filter: blur(16px) saturate(1.8) brightness(0.86);
+      backdrop-filter: blur(16px) saturate(1.8) brightness(0.86);
+    }
+  }
+
+  /* The nav sits on the pane and holds the lens and the tabs. */
+  .tab-bar {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    align-items: center;
+    gap: var(--tab-gap);
+    height: var(--tabbar-h);
+    padding: var(--tab-pad);
+    border-radius: 9999px;
+    /* The spring overshoots and the lens stretches: the glass edge trims whatever pokes past it. */
+    overflow: clip;
+    /* The bar never scrolls, and a long press must not open a link preview or start a drag ghost. */
+    touch-action: none;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* ── Lens ───────────────────────────────────────────────────────────── */
+  .tab-lens {
+    position: absolute;
+    z-index: 1;
+    top: 4px;
+    bottom: 4px;
+    left: var(--tab-pad);
+    width: var(--tab-w);
+    pointer-events: none;
+    will-change: transform;
+    transform: translate3d(calc(var(--i, 0) * (var(--tab-w) + var(--tab-gap))), 0, 0);
+  }
+  /* Transitions switch on after the first placement so the lens is simply there on first paint. */
+  .tab-bar[data-ready] .tab-lens {
+    transition:
+      transform 680ms var(--ease-spring),
+      opacity 220ms var(--ease-out);
+  }
+  /* A finger is dragging the lens: it sticks to the finger. The first stretch of the drag eases it onto the finger. */
+  .tab-bar[data-drag] .tab-lens {
+    transition: none;
+  }
+  .tab-bar[data-drag][data-catch] .tab-lens {
+    transition: transform 150ms var(--ease-out);
+  }
+  /* No tab is current (a route outside the five): the lens steps aside. */
+  .tab-bar[data-none] .tab-lens {
+    opacity: 0;
+  }
+  .tab-lens-fx {
+    position: absolute;
+    inset: 0;
+    transform-origin: 50% 50%;
+  }
+  .tab-lens-body {
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    background: linear-gradient(180deg, var(--lens-top), var(--lens-bot));
+    box-shadow:
+      0 0 0 0.5px var(--lens-edge),
+      inset 0 -5px 6px -5px var(--glass-shade),
+      0 5px 12px -5px var(--lens-drop);
+    transition: transform 420ms var(--ease-spring-snappy);
+  }
+  .tab-bar[data-held] .tab-lens-body {
+    transform: scale(1.08);
+  }
+  .tab-lens-body::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(170deg, var(--lens-rim-hi) 0%, transparent 42%, transparent 66%, var(--lens-rim-lo) 100%);
+    -webkit-mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+      linear-gradient(#000 0 0) content-box,
+      linear-gradient(#000 0 0);
+    mask-composite: exclude;
+  }
+  .tab-lens-body::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(180deg, var(--lens-lift), transparent 85%);
+    box-shadow: inset 0 0 0 1px var(--lens-rim-hi);
+    opacity: 0;
+    transition: opacity 260ms var(--ease-out);
+  }
+  .tab-bar[data-held] .tab-lens-body::after {
+    opacity: 1;
+  }
+
+  /* ── Tabs ───────────────────────────────────────────────────────────── */
+  .tab-link {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    flex: none;
+    width: var(--tab-w);
+    height: 100%;
+    border-radius: 9999px;
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
+  }
+  .tab-link > * {
+    pointer-events: none;
+  }
+  .tab-icon {
+    position: relative;
+    display: grid;
+  }
+  /* Regular and filled glyphs share a cell and cross-fade, so the lens passing over a tab fills it without a React render. */
+  .tab-icon > svg {
+    grid-area: 1 / 1;
+    transition:
+      opacity 160ms var(--ease-out),
+      color 160ms var(--ease-out);
+  }
+  .tab-icon-off {
+    color: var(--color-ink-2);
+  }
+  .tab-icon-on {
+    color: var(--color-tint);
+    opacity: 0;
+  }
+  .tab-link[data-hot] .tab-icon-off {
+    opacity: 0;
+  }
+  .tab-link[data-hot] .tab-icon-on {
+    opacity: 1;
+  }
+  .tab-label {
+    font-size: 10px;
+    line-height: 1;
+    font-weight: 600;
+    letter-spacing: 0.005em;
+    color: var(--color-ink-2);
+    white-space: nowrap;
+    transition: color 160ms var(--ease-out);
+  }
+  .tab-link[data-hot] .tab-label {
+    color: var(--color-tint);
+  }
+  /* A tab lights up as the lens arrives, not the instant it is chosen; going dark is immediate. */
+  .tab-link[data-hot] .tab-icon > svg,
+  .tab-link[data-hot] .tab-label {
+    transition-duration: 220ms;
+    transition-delay: 90ms;
+  }
+  .tab-bar[data-drag] .tab-icon > svg,
+  .tab-bar[data-drag] .tab-label {
+    transition-delay: 0ms;
+  }
+  .tab-badge {
+    position: absolute;
+    top: -2px;
+    right: -5px;
+    min-width: 8px;
+    height: 8px;
+    border-radius: 9999px;
+    background: var(--color-bad-fill);
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+  .tab-link[data-hot] .tab-badge {
+    box-shadow: 0 0 0 2px var(--ring-lit);
+  }
+
+  /* ── Sidebar (Mac): glass column with a solid lens ──────────────────── */
+  .side-glass {
+    background: light-dark(rgb(246 246 249 / 0.78), rgb(22 22 24 / 0.72));
+    -webkit-backdrop-filter: blur(24px) saturate(1.8);
+    backdrop-filter: blur(24px) saturate(1.8);
+    box-shadow: inset -0.5px 0 0 var(--color-hairline);
+  }
+  .side-lens {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 38px;
+    border-radius: 10px;
+    background: var(--color-tint-soft);
+    pointer-events: none;
+    will-change: transform;
+    transform: translate3d(0, var(--lens-y, 0px), 0);
+  }
+  .side-nav[data-ready] .side-lens {
+    transition:
+      transform 430ms var(--ease-spring-snappy),
+      opacity 160ms var(--ease-out);
+  }
+  .side-lens[data-none] {
+    opacity: 0;
+  }
+
+  /* ── Settings that ask for less ─────────────────────────────────────── */
+  @media (prefers-reduced-motion: reduce) {
+    .tab-bar[data-held] .tab-lens-body,
+    .glass-press:active:not(:disabled),
+    .glass-press[data-pressed],
+    .fab:active,
+    .fab[data-pressed] {
+      transform: none;
+    }
+    .tab-bar[data-ready] .tab-lens {
+      transition-timing-function: var(--ease-out);
+    }
+  }
+
+  /* Reduce Transparency / Increase Contrast: an opaque surface with a hairline instead of glass. */
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    .tab-dock {
+      --ring: var(--color-surface);
+      --ring-lit: var(--color-surface-2);
+    }
+    .tab-glass,
+    .glass,
+    .side-glass {
+      background: var(--color-surface);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      box-shadow:
+        0 0 0 1px var(--color-line-strong),
+        0 12px 28px -16px var(--glass-drop);
+    }
+    .side-glass {
+      background: var(--color-bg);
+      box-shadow: inset -1px 0 0 var(--color-line-strong);
+    }
+    .fab {
+      background: var(--tint-fill);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    .glass-rim::before,
+    .glass-rim::after,
+    .fab::before,
+    .fab::after,
+    .tab-lens-body::before,
+    .tab-lens-body::after {
+      display: none;
+    }
+    .tab-lens-body {
+      background: var(--color-surface-2);
+      box-shadow: 0 0 0 1px var(--color-line-strong);
+    }
+    .glass-static {
+      background: var(--color-surface);
+      box-shadow: 0 0 0 1px var(--color-line-strong);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .tab-glass,
+    .glass,
+    .side-glass,
+    .fab {
+      background: Canvas;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      border: 1px solid CanvasText;
+    }
+    .tab-lens-body {
+      background: Highlight;
+      opacity: 0.25;
+    }
+  }
+}
