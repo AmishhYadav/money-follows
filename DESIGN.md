@@ -4,7 +4,7 @@ The look since 2026-11-03: **iOS 26 liquid glass on the floating chrome, solid c
 
 Source files: tokens and utilities in `src/styles/index.css`; glass in `src/styles/glass.css`; motion in `src/styles/motion.css`. Pieces: `src/ui/` (`Amount`, `CategoryIcon`, `Card`, `Progress`, `icons`, the copied Chalk kit `Sheet`, `Screen`, `List`, `Controls`, `Toast`, `SwipeRow`, `Lens`, `Motion`, `Button`) and `src/ui/fx/` (`flyTo`, `Bloom`, `LiquidFill`, `RollingAmount`). Libraries: `src/lib/{haptics,prefs,device,theme,nav,platform}.ts`.
 
-The brand tint is **provisional**: indigo is the default and the other three (`blue`, `mint`, `ink`) are options. The owner picks at the design hold point (HANDOFF.md). Code against `--tint*` tokens, never a hue.
+The brand tint is **mint**, chosen by the owner at the design hold point (2026-11-04); `indigo`, `blue` and `ink` stay as options in Settings. Until the next session applies it, the code default is still indigo (see HANDOFF.md). Code against `--tint*` tokens, never a hue.
 
 ## Principles
 
@@ -188,8 +188,8 @@ Add `glass-rim` to a positioned element for the rim and sheen; give its content 
 | The + button | `fab` | `blur(14px) saturate(1.6)` | Tint-coloured glass, 62px circle, its own rim and sheen |
 | Scrolled nav bar, sticky toolbar | `material` (+ `material-edge`) | `blur(20px) saturate(1.8)` | Transparent until the title collapses; see `Screen.tsx` |
 | Mac sidebar | `side-glass` | `blur(24px) saturate(1.8)` | 260px column; its lens is solid `tint-soft` |
-| Sheet headers, menus, popovers | `glass` (+ `glass-dense`, `glass-rim`) | `blur(18px) saturate(1.8)` | Defined in `glass.css`; applying it to `Sheet` headers and menus is part of the shell work, so check HANDOFF.md for what is wired |
-| Toasts | `bg-toast` (dark `rgb(.. / 0.92)` pill) | none | Not real glass: opaque enough that it needs no blur |
+| Sheet headers, menus, popovers | `glass` (+ `glass-dense`, `glass-rim`) | `blur(18px) saturate(1.8)` | Defined in `glass.css`. Owner decision (2026-11-04): sheet headers are real glass; wiring it into `Sheet.tsx` is pending (HANDOFF.md) |
+| Toasts | `glass` pill (owner decision 2026-11-04) | `blur(18px) saturate(1.8)` | Real glass; today `Toast.tsx` still uses the opaque `bg-toast` pill until the change lands. Counts toward the 3-layer budget while visible |
 
 Never on: cards, rows, list backgrounds, keypad keys, chips, chart areas, the amount itself, repeated list items.
 

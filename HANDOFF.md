@@ -1,10 +1,10 @@
 # Money Follows: session handoff
 
-Last updated 2026-11-04 by Claude (session 1, end of Phase 0). **Read this first, then continue from "Next steps".**
+Last updated 2026-11-04 by Claude (session 1, end of Phase 0, hold-point decisions recorded). **Read this first, then continue from "Next steps".**
 
 ## Status
 
-**Phase 0 (foundation) is built and waiting at the design hold point.** The owner reviews Home and Quick Add in `npm run qa:preview` (light and dark, iPhone and Mac, tints) before any wave starts. Nothing is deployed: the code is on a private GitHub repo, and Vercel is not linked yet, so pushing `main` deploys nothing.
+**Phase 0 (foundation) is built, and the owner made the design hold-point decisions on 2026-11-04** (see "Hold-point decisions" below). They are recorded but **not yet applied in code**. The owner will continue development in a new session: apply those decisions first, then launch wave 1. Nothing is deployed: the code is on a private GitHub repo, and Vercel is not linked yet, so pushing `main` deploys nothing.
 
 The approved plan is `~/.claude/plans/i-want-to-start-cozy-wilkinson.md`. Product and design intent: `PRODUCT.md`, `DESIGN.md`. Agent briefs: `FEATURES_PLAN.md`. Working rules: `CLAUDE.md`.
 
@@ -17,11 +17,20 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 | Topic | Decision |
 |---|---|
 | Name / folder | **Money Follows**, `/Users/amish/Claude_TP/money-follows`. Sibling of Chalk (`../chalk`, read-only reference). |
-| Look | **Liquid glass** (iOS 26) on floating chrome only; solid content cards; SF Pro for text, SF Rounded for numbers; category carries the colour. Brand tint chosen at the hold point (indigo is the provisional default). |
+| Look | **Liquid glass** (iOS 26) on floating chrome only; solid content cards; SF Pro for text, SF Rounded for numbers; category carries the colour. Brand tint: **mint** (chosen 2026-11-04). |
 | People | **Own ledger + share links.** Friends install nothing; a WhatsApp reminder carries a private read-only `/s/<token>` page with UPI pay buttons. Groups, trips, simplified debts. |
 | Budgeting | **Flexible + safe-to-spend.** Monthly limit, optional category budgets with rollover, daily safe-to-spend and pacing, bills and EMIs reserved. No zero-based envelope mode. |
 | AI | Claude Pro through a custom MCP connector only. Everything Claude adds goes to the review inbox. |
 | Process | Phase 0 by Claude alone; then waves A to I, at most 3 Sonnet agents (effort high) per wave; hold points after Phase 0 and each wave. |
+
+## Hold-point decisions (owner, 2026-11-04)
+
+| Topic | Decision | Applied? |
+|---|---|---|
+| Brand tint | **Mint.** Make `mint` the default: `DEFAULTS.tint` in `src/lib/prefs.ts`, the base `--tint*` tokens in `src/styles/index.css` (around line 65, currently indigo), the `theme-color` / manifest colours if they use the tint, and `DESIGN.md`. Recheck white-on-mint contrast in dark (`#0b7a75`). Keep the other tints as options in Settings. | No |
+| Toasts and sheet headers | **Real glass.** Toast pill and `Sheet` header use the `glass` recipe from `glass.css` (with rim and the Reduce Transparency / Increase Contrast solid fallback). Keep within the 3-layer budget: an open sheet's header replaces the nav `material`; a toast is transient but counts while visible. | No |
+| Chalk's Supabase project | **Stays paused.** The owner isn't using Chalk. Don't restore it. | n/a |
+| Web address | **`money-follows.vercel.app`** confirmed (already `APP_URL` in `supabase/functions/_shared/config.ts`). | n/a |
 
 ## Done
 
@@ -40,7 +49,7 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 
 ## Known follow-ups
 
-- Toasts and sheet headers are not real glass yet (`Toast.tsx`, `Sheet.tsx`); decide at the hold point, polish in wave 4.
+- Toasts and sheet headers are not real glass yet (`Toast.tsx`, `Sheet.tsx`); the owner chose real glass (see Hold-point decisions).
 - Main JS chunk is about 611 kB, mostly the icon registry in `src/ui/icons.tsx`; split it in wave 4.
 - The Home hero shows ₹2,859 where the fixture summary says ₹2,860 for 2026-11-04. Recheck against `core/budget.ts` when agent C lands.
 - The share route `/s/:token` is not in the router yet (wave D).
@@ -53,14 +62,14 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 | API URL | `https://otlwlmrwgirdujntscjk.supabase.co` |
 | Function base | `https://otlwlmrwgirdujntscjk.supabase.co/functions/v1/api` |
 | Publishable key | `sb_publishable_8drVkkOJrYEFqJF3C82Gfw_b1TE_Oan` (public; already in `src/config.ts`) |
-| Vercel project | `money-follows`: **planned, not created.** Intended URL `https://money-follows.vercel.app` (already set as `APP_URL` in `supabase/functions/_shared/config.ts`; check it is free when creating). Vercel team slug for the user: `amishs-projects-ac0cba2c`. |
+| Vercel project | `money-follows`: **planned, not created.** URL `https://money-follows.vercel.app`, confirmed by the owner (already `APP_URL` in `supabase/functions/_shared/config.ts`; check it is free when creating). Vercel team slug for the user: `amishs-projects-ac0cba2c`. |
 | GitHub repo | **`AmishhYadav/money-follows`** (private), branch `main`. Not linked to Vercel yet. |
 | Connector / shortcut keys | `mfc_…` / `mfs_…`; only SHA-256 hashes in `access_tokens`. None created yet. |
 | Owner account | **Not created.** The user creates it themselves after the deploy. |
 
 ## Gotchas
 
-- **Supabase free tier allows 2 projects, counted across every org you own or admin.** To make room for this one, **Chalk's project was paused, which takes Chalk's backend offline** (its app can't sync until it is restored, and restoring it means pausing another). Decide before the first deploy whether Chalk is restored.
+- **Supabase free tier allows 2 projects, counted across every org you own or admin.** To make room for this one, **Chalk's project was paused**. The owner decided (2026-11-04) to keep it paused: they aren't using Chalk. Don't restore it.
 - **The Supabase CLI crashes (SIGKILL) on this Mac.** Migrations were applied through the Supabase MCP (`apply_migration`). Function deploys need either a working CLI (`supabase functions deploy api --no-verify-jwt --use-api`) or the MCP (`deploy_edge_function`, `verify_jwt: false`, with the full file list including `_shared/**`). Run `deno check` first.
 - **Migrations:** `init` and `server` are applied; `tick` is pending. Do not apply `tick` before `api` is deployed: it makes pg_cron call the function every minute.
 - Rows are soft-deleted. Server code and queries must filter `deleted_at is null`; the app uses `alive()` or the hooks. The server purges tombstones after 30 days.
@@ -75,7 +84,7 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 ## Next steps (in order)
 
 1. **Phase 0: done.** Shell, Home, Quick Add, onboarding, `api` skeleton, QA harness and docs are committed and reviewed; typecheck, 104 tests and the build are green.
-2. **Design hold point (now).** The owner runs `npm run qa:serve` (leave it running) and `npm run qa:preview` (add `-- mac dark`, `-- --tint mint` and so on), then approves Home and Quick Add in light and dark, on iPhone and Mac, with a tint (indigo, blue, mint, ink). Check glass in Chromium (`--engine chromium`) and, later, on the real iPhone. Record the chosen tint as the default in `src/lib/prefs.ts` and in `DESIGN.md`.
-3. **Backend go-live prerequisites:** deploy `api`, then apply `20261104000200_tick.sql`; decide on Chalk's paused project; create the Vercel project and GitHub repo; the owner creates their account. Push only the reviewed, green, backend-ready state.
+2. **Design hold point: decided (2026-11-04).** **Start the next session here:** apply the hold-point decisions (mint as the default tint; real glass on toasts and sheet headers), check them with `npm run qa:serve` + `npm run qa:shoot -- --devices iphone,mac --themes light,dark` (and `--engine chromium` for the blur), run typecheck, tests and build, commit. Then launch wave 1 per `FEATURES_PLAN.md` (read it fully first; at most 3 Sonnet agents, effort high).
+3. **Backend go-live prerequisites:** deploy `api`, then apply `20261104000200_tick.sql`; create the Vercel project and link the GitHub repo; the owner creates their account. Push only the reviewed, green, backend-ready state.
 4. **Wave 1** (A Quick Add + Activity, B accounts/categories/modes, C Home + budgets), then hold. **Wave 2** (D people and splits, E recurring/bills/loans/goals, F insights and charts), then hold. **Wave 3** (G capture/rules/import, H Claude connector, I trust/notifications/settings), then hold. **Wave 4** integration, accessibility and performance passes, deploy. See `FEATURES_PLAN.md`. After each wave: review every changed file, typecheck, tests, `deno check`, build, visual QA, update this file, stop.
-5. Open questions to settle with the owner: which tint; whether to restore Chalk's backend before the first Money Follows deploy; confirm the UPI app URL schemes (GPay, PhonePe, Paytm) on the real device before wave D ships.
+5. Open question: confirm the UPI app URL schemes (GPay, PhonePe, Paytm) on the real device before wave D ships.

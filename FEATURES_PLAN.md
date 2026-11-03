@@ -2,7 +2,7 @@
 
 Written 2026-11-04 by Claude (session 1). The plan is `~/.claude/plans/i-want-to-start-cozy-wilkinson.md` (sections 2 and 5). The process is the user's standing rule: **at most 3 Sonnet subagents at a time, effort high, the lead (Claude) reviews every line, and the build stops at the user's hold points.**
 
-**Status: Phase 0 (foundation) is in progress; no wave has started.** Waves start only on the user's go, after the design hold point. HANDOFF.md holds the live status.
+**Status: Phase 0 is done and the design hold-point decisions are made (2026-11-04: mint tint, glass toasts and sheet headers). Next session applies them, then launches wave 1.** HANDOFF.md holds the live status.
 
 ## Waves and hold points
 
