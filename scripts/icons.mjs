@@ -1,6 +1,6 @@
-// Renders the Chalk mark (src/app/Brand.tsx) into the app icons in public/icons.
-// Ink #1c1917, strokes #f5f3ef, the crossing stroke runs mint → lavender → peach,
-// and a faint lavender glow sits in the top-right corner.
+// Renders the Money Follows mark (src/app/Brand.tsx) into the app icons in public/icons.
+// An indigo tile with a soft top-left sheen; a white coin with a trail of smaller coins rising
+// behind it along an arc (the path the record flight draws).
 // Run with `npm run icons` after changing the mark.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -11,29 +11,29 @@ const OUT = fileURLToPath(new URL('../public/icons/', import.meta.url));
 
 const defs = `
   <defs>
-    <radialGradient id="glow" cx="0.85" cy="0.1" r="0.75">
-      <stop offset="0" stop-color="#c8b8e0" stop-opacity="0.32"/>
-      <stop offset="1" stop-color="#c8b8e0" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="five" x1="13.5" y1="39.5" x2="50.5" y2="24.5" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#a7e5d3"/>
-      <stop offset="0.55" stop-color="#c8b8e0"/>
-      <stop offset="1" stop-color="#f4c5a8"/>
+    <linearGradient id="bg" x1="8" y1="2" x2="56" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7d7bf2"/>
+      <stop offset="0.55" stop-color="#5856d6"/>
+      <stop offset="1" stop-color="#3f3db8"/>
     </linearGradient>
+    <radialGradient id="sheen" cx="0.3" cy="0.02" r="0.85">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.38"/>
+      <stop offset="0.6" stop-color="#fff" stop-opacity="0"/>
+    </radialGradient>
   </defs>`;
 
-const strokes = `
-  <g stroke="#f5f3ef" stroke-width="4.6" stroke-linecap="round" fill="none">
-    <path d="M19 18.5 L18.4 45.5"/>
-    <path d="M27.3 18 L27 46"/>
-    <path d="M35.6 18.4 L35.4 45.6"/>
-    <path d="M43.8 18 L44.2 46"/>
+const coins = `
+  <g fill="#fff">
+    <circle cx="15.5" cy="47" r="2.6" opacity="0.5"/>
+    <circle cx="22.5" cy="39.5" r="3.5" opacity="0.7"/>
+    <circle cx="31" cy="32.5" r="4.6" opacity="0.88"/>
+    <circle cx="44" cy="22.5" r="10"/>
   </g>
-  <path d="M13.5 39.5 L50.5 24.5" stroke="url(#five)" stroke-width="4.6" stroke-linecap="round" fill="none"/>`;
+  <circle cx="44" cy="22.5" r="6.2" fill="none" stroke="#5856d6" stroke-opacity="0.35" stroke-width="1.6"/>`;
 
 /** `rx` 0 gives a full-bleed square for platforms that apply their own mask (iOS, maskable). */
 const mark = (rx) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${defs}<rect width="64" height="64" rx="${rx}" fill="#1c1917"/><rect width="64" height="64" rx="${rx}" fill="url(#glow)"/>${strokes}</svg>`;
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${defs}<rect width="64" height="64" rx="${rx}" fill="url(#bg)"/><rect width="64" height="64" rx="${rx}" fill="url(#sheen)"/>${coins}</svg>`;
 
 function png(svg, size, name) {
   const image = new Resvg(svg, { fitTo: { mode: 'width', value: size } }).render();
@@ -49,5 +49,5 @@ console.log('favicon.svg');
 png(mark(0), 180, 'apple-touch-icon.png');
 png(mark(15), 192, 'icon-192.png');
 png(mark(15), 512, 'icon-512.png');
-// The strokes reach 22.3 units from the centre, inside the 25.6-unit (80%) safe zone.
+// The coins reach about 22 units from the centre, inside the 25.6-unit (80%) safe zone.
 png(mark(0), 512, 'icon-maskable-512.png');

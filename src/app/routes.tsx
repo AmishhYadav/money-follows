@@ -8,7 +8,7 @@
 import type { ComponentType, ReactNode } from 'react';
 import type { RouteObject } from 'react-router';
 import { HomeScreen } from '@/features/home/HomeScreen';
-import { Placeholder } from './Placeholder';
+import { NotFound, Placeholder } from './Placeholder';
 
 // Every screen but Home loads on first visit. Route-level `lazy` makes the router wait for the
 // chunk while the current screen stays up, instead of the app dropping to a spinner; App.tsx
@@ -16,11 +16,10 @@ import { Placeholder } from './Placeholder';
 type Loader = () => Promise<Record<string, unknown>>;
 const loaded = new Map<string, Record<string, unknown>>();
 
-const raw = {
-  placeholder: () => import('./Placeholder'),
-} satisfies Record<string, Loader>;
+// Feature screens are registered here as their waves land, e.g. `activity: () => import('@/features/activity/ActivityScreen')`.
+const raw: Record<string, Loader> = {};
 
-type Key = keyof typeof raw;
+type Key = string;
 
 /** Every lazy screen's loader; each remembers its module once loaded (the router's and preloadScreens' loads alike). */
 export const loaders = Object.fromEntries(
@@ -42,7 +41,7 @@ interface ScreenRoute {
   name?: string;
 }
 
-function lazyRoute(key: Key, name: string): ScreenRoute {
+export function lazyRoute(key: Key, name: string): ScreenRoute {
   return { key, name };
 }
 
@@ -54,7 +53,7 @@ const screens: ScreenRoute[] = [
   { path: 'people', element: <Placeholder title="People" note="Who owes you, who you owe, groups and trips." /> },
   { path: 'accounts', element: <Placeholder title="Accounts" note="Balances, cards and net worth." back /> },
   { path: 'settings', element: <Placeholder title="Settings" note="Accounts, categories, budgets, automation and privacy." back /> },
-  { path: '*', ...lazyRoute('placeholder', 'NotFound') },
+  { path: '*', element: <NotFound /> },
 ];
 
 /** The router's child routes. */
