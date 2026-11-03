@@ -2,7 +2,7 @@
 
 import { useRef, useState, type ReactNode } from 'react';
 import { motion, useMotionValue, useMotionValueEvent, useTransform, type PanInfo } from 'motion/react';
-import { haptic } from '@/lib/device';
+import { haptic } from '@/lib/haptics';
 
 interface SwipeAction {
   label: string;

@@ -58,8 +58,9 @@ export function flyTo(f: Flight): Promise<void> {
     'font:600 15px/1.2 var(--font-rounded)',
     'font-variant-numeric:tabular-nums',
     'white-space:nowrap',
-    f.income ? 'background:var(--color-good-fill);color:#fff' : 'background:var(--c);color:var(--c-on)',
-    'box-shadow:0 10px 24px -10px rgb(0 0 0 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.35)',
+    // Soft plate with dark ink reads at AA for every category colour (white on orange or mint doesn't).
+    f.income ? 'background:var(--color-good-fill);color:#fff' : 'background:var(--c-soft);color:var(--c-ink)',
+    'box-shadow:0 0 0 1px color-mix(in oklab, var(--c, #888) 35%, transparent), 0 10px 24px -10px rgb(0 0 0 / 0.45), inset 0 1px 0 rgb(255 255 255 / 0.35)',
     'will-change:transform,opacity',
   ].join(';');
   document.body.appendChild(pill);

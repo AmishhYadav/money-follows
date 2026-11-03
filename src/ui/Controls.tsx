@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react';
 import { Minus, Plus } from '@phosphor-icons/react';
-import { haptic } from '@/lib/device';
+import { haptic } from '@/lib/haptics';
 import { Lens, lensItem } from './Lens';
 import { Swap } from './Motion';
 
