@@ -193,7 +193,7 @@ function Upcoming({ today }: { today: string }) {
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-body">{r.name}</span>
                   <span className={`block text-footnote ${inDays < 0 ? 'font-medium text-bad' : 'text-ink-2'}`}>
-                    {trialEnds ? `Trial ends ${fmtRelativeDay(due, today).toLowerCase()}` : inDays < 0 ? `Overdue · ${fmtRelativeDay(due, today)}` : fmtRelativeDay(due, today)}
+                    {trialEnds ? `Trial ends ${fmtRelativeDay(due, today).replace(/^(Today|Tomorrow)$/, (w) => w.toLowerCase())}` : inDays < 0 ? `Overdue · ${fmtRelativeDay(due, today)}` : fmtRelativeDay(due, today)}
                   </span>
                 </span>
                 <Amount value={r.amount} currency={r.currency} kind="expense" />
