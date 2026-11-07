@@ -234,9 +234,10 @@ function periodFrom(start: LocalDate, startDay: number): Period {
 }
 
 /** The period `n` periods after (or before, when negative) the one starting at `start`. */
-export function shiftPeriod(period: Period, n: number, startDay = 1): Period {
-  const [y, m] = parts(period.start);
-  return periodFrom(addMonths(ymd(y, m, startDay), n), startDay);
+export function shiftPeriod(period: Period, n: number, startDay?: number): Period {
+  const [y, m, d] = parts(period.start);
+  const actualStartDay = startDay ?? d;
+  return periodFrom(addMonths(ymd(y, m, actualStartDay), n), actualStartDay);
 }
 
 export function periodDays(period: Period): number {

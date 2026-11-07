@@ -1,7 +1,7 @@
 // Writes for Quick Add: the transaction, the rows slots add with it (in ONE putAll), payee memory,
 // the remembered account and mode, and Undo.
 
-import { localDateOf, zonedToUtc } from '@core/dates.ts';
+import { clock, localDateOf, zonedNow, zonedToUtc } from '@core/dates.ts';
 import { txnDate } from '@core/ledger.ts';
 import { convert } from '@core/money.ts';
 import { applyRules } from '@core/rules.ts';
@@ -89,8 +89,8 @@ export function draftFromPrefill(prefill: QuickAddPrefill | null, env: DraftEnv)
 /** Today keeps the exact moment; another day keeps the current clock time on that day. */
 function occurredAt(date: string, today: string, timeZone: string, now: Date): string {
   if (date === today) return now.toISOString();
-  const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now);
-  return zonedToUtc(date, clock, timeZone).toISOString();
+  const time = clock(zonedNow(timeZone, now).minutes);
+  return zonedToUtc(date, time, timeZone).toISOString();
 }
 
 /** Payee memory: the next time this payee is typed, its category and mode come with it. */

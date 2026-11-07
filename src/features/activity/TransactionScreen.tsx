@@ -137,7 +137,7 @@ export function TransactionDetail({ txn, onGone }: { txn: Transaction; onGone: (
           </div>
         </div>
         <div className="mt-4">
-          <Amount value={txn.kind === 'adjustment' ? txn.amount_base : txn.amount} currency={txn.currency} kind={kindOf(txn)} size="hero" context={txn.kind === 'income' ? 'received' : txn.kind === 'expense' ? 'spent' : undefined} />
+          <Amount value={txn.amount} currency={txn.currency} kind={kindOf(txn)} size="hero" context={txn.kind === 'income' ? 'received' : txn.kind === 'expense' ? 'spent' : undefined} />
         </div>
         {split ? (
           <p className="mt-1 text-subhead text-ink-2">

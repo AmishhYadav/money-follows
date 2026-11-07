@@ -52,6 +52,7 @@ export function onSyncError(fn: (message: string) => void) {
 // ─── normalisation (server → app shapes) ────────────────────────────────────
 
 function normProfile(p: Profile): Profile {
+  if (!p) return p;
   return {
     ...p,
     settings: p.settings && typeof p.settings === 'object' && !Array.isArray(p.settings) ? p.settings : {},
@@ -338,11 +339,13 @@ function subscribe(userId: string) {
       scheduleSave();
     });
   }
-  ch.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `id=eq.${userId}` }, (p) => {
-    if (pendingFor('profiles', userId)) return;
+  const onProfile = (p: { new: unknown }) => {
+    if (!p.new || pendingFor('profiles', userId)) return;
     useDB.setState({ profile: normProfile(p.new as Profile) });
     scheduleSave();
-  });
+  };
+  ch.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'profiles', filter: `id=eq.${userId}` }, onProfile);
+  ch.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `id=eq.${userId}` }, onProfile);
   ch.subscribe((status) => {
     if (status === 'SUBSCRIBED') pullSoon();
   });

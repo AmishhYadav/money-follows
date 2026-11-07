@@ -72,8 +72,8 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 
 | Topic | Decision | Applied? |
 |---|---|---|
-| Brand tint | **Mint.** Make `mint` the default: `DEFAULTS.tint` in `src/lib/prefs.ts`, the base `--tint*` tokens in `src/styles/index.css` (around line 65, currently indigo), the `theme-color` / manifest colours if they use the tint, and `DESIGN.md`. Recheck white-on-mint contrast in dark (`#0b7a75`). Keep the other tints as options in Settings. | No |
-| Toasts and sheet headers | **Real glass.** Toast pill and `Sheet` header use the `glass` recipe from `glass.css` (with rim and the Reduce Transparency / Increase Contrast solid fallback). Keep within the 3-layer budget: an open sheet's header replaces the nav `material`; a toast is transient but counts while visible. | No |
+| Brand tint | **Mint.** Make `mint` the default: `DEFAULTS.tint` in `src/lib/prefs.ts`, the base `--tint*` tokens in `src/styles/index.css` (around line 65, currently indigo), the `theme-color` / manifest colours if they use the tint, and `DESIGN.md`. Recheck white-on-mint contrast in dark (`#0b7a75`). Keep the other tints as options in Settings. | Yes (in `64898db`) |
+| Toasts and sheet headers | **Real glass.** Toast pill and `Sheet` header use the `glass` recipe from `glass.css` (with rim and the Reduce Transparency / Increase Contrast solid fallback). Keep within the 3-layer budget: an open sheet's header replaces the nav `material`; a toast is transient but counts while visible. | Yes (in `64898db`) |
 | Chalk's Supabase project | **Stays paused.** The owner isn't using Chalk. Don't restore it. | n/a |
 | Web address | **`money-follows.vercel.app`** confirmed (already `APP_URL` in `supabase/functions/_shared/config.ts`). | n/a |
 
@@ -94,10 +94,8 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 
 ## Known follow-ups
 
-- Toasts and sheet headers are not real glass yet (`Toast.tsx`, `Sheet.tsx`); the owner chose real glass (see Hold-point decisions).
 - Main JS chunk is about 611 kB, mostly the icon registry in `src/ui/icons.tsx`; split it in wave 4.
 - The Home hero shows ₹2,859 where the fixture summary says ₹2,860 for 2026-11-04. Recheck against `core/budget.ts` when agent C lands.
-- The share route `/s/:token` is not in the router yet (wave D).
 
 ## Live IDs
 

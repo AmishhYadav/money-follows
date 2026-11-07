@@ -84,6 +84,22 @@ describe('soft delete', () => {
   it('refuses writes to server-only tables', () => {
     expect(() => patch('net_worth_snapshots', 'x', {})).toThrow();
   });
+
+  it('safely handles circular parent-child cascades without stack overflow', () => {
+    useDB.setState((s) => ({
+      rows: {
+        ...s.rows,
+        categories: {
+          c1: { id: 'c1', user_id: 'u', deleted_at: null, parent_id: 'c2', name: 'Cat 1', kind: 'expense', icon: 'x', color: 'gray', budget_type: 'flexible', system_key: null, archived: false, position: 0 },
+          c2: { id: 'c2', user_id: 'u', deleted_at: null, parent_id: 'c1', name: 'Cat 2', kind: 'expense', icon: 'x', color: 'gray', budget_type: 'flexible', system_key: null, archived: false, position: 1 },
+        },
+      },
+    }));
+    expect(() => remove('categories', 'c1')).not.toThrow();
+    const { rows } = useDB.getState();
+    expect(rows.categories.c1.deleted_at).toBeTruthy();
+    expect(rows.categories.c2.deleted_at).toBeTruthy();
+  });
 });
 
 describe('sync helpers', () => {

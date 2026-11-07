@@ -4,7 +4,7 @@
 
 import { useMemo } from 'react';
 import { personBalances, personLedger, type PersonEntry } from '@core/people.ts';
-import { zonedToUtc } from '@core/dates.ts';
+import { clock, zonedNow, zonedToUtc } from '@core/dates.ts';
 import { isValidVpa } from '@core/upi.ts';
 import type { ColorName, Currency, LocalDate, Minor, Person, Settlement, SettlementKind } from '@core/types.ts';
 import { useLedger, useTable } from '@/data/hooks';
@@ -154,8 +154,8 @@ export interface SettlementInput {
 /** Today keeps the exact moment; another day keeps the current clock time on that day. */
 function instantFor(date: LocalDate, today: LocalDate, timeZone: string, now: Date): string {
   if (date === today) return now.toISOString();
-  const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now);
-  return zonedToUtc(date, clock, timeZone).toISOString();
+  const time = clock(zonedNow(timeZone, now).minutes);
+  return zonedToUtc(date, time, timeZone).toISOString();
 }
 
 /** One payment between two people (or the owner and a person). Undo is `remove('settlements', id)`. */

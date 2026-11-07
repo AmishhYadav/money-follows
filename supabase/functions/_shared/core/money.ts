@@ -25,6 +25,7 @@ export function minorFactor(currency: Currency): number {
 
 /** Round half away from zero, the way people round money by hand. */
 export function roundMinor(x: number): Minor {
+  if (!Number.isFinite(x)) return 0;
   const r = Math.round(Math.abs(x) + 1e-9);
   return x < 0 ? -r : r;
 }
@@ -79,15 +80,17 @@ export function sum(values: Iterable<Minor>): Minor {
  */
 export function allocate(total: Minor, weights: number[]): Minor[] {
   if (!weights.length) return [];
+  if (!Number.isFinite(total)) return weights.map(() => 0);
+  const cleanWeights = weights.map((w) => (Number.isFinite(w) && w > 0 ? w : 0));
   const sign = total < 0 ? -1 : 1;
   const abs = Math.abs(total);
-  const wsum = weights.reduce((a, w) => a + Math.max(0, w), 0);
+  const wsum = cleanWeights.reduce((a, w) => a + w, 0);
   if (wsum <= 0) {
     const parts = weights.map(() => 0);
     parts[0] = total;
     return parts;
   }
-  const raw = weights.map((w) => (abs * Math.max(0, w)) / wsum);
+  const raw = cleanWeights.map((w) => (abs * w) / wsum);
   const parts = raw.map((r) => Math.floor(r + 1e-9));
   let left = abs - parts.reduce((a, b) => a + b, 0);
   const order = raw

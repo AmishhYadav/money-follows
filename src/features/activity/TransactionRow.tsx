@@ -78,7 +78,7 @@ export const TransactionRow = memo(function TransactionRow({
   const where = txn.kind === 'transfer' ? [account?.name, toAccount?.name].filter(Boolean).join(' to ') : account?.name;
   const second = meta ?? [txn.payee && category ? category.name : null, where].filter(Boolean).join(' · ');
   const split = txn.my_share !== null && txn.my_share !== txn.amount;
-  const amount = txn.kind === 'adjustment' ? txn.amount_base : txn.amount;
+  const amount = txn.amount;
   const kind = kindOf(txn);
 
   const label = [

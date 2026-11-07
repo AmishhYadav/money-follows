@@ -186,4 +186,26 @@ describe('Recently deleted', () => {
     }));
     expect(deletedItems(rows(), new Date()).map((i) => i.id).sort()).toEqual(['lone', 'parent']);
   });
+
+  it('formats foreign currency amounts with their native currency minor amount, not amount_base', () => {
+    useDB.setState((s) => ({
+      rows: {
+        ...s.rows,
+        transactions: {
+          ...s.rows.transactions,
+          fx_txn: txn('fx_txn', {
+            amount: -1250,
+            amount_base: 104000,
+            currency: 'USD',
+            deleted_at: '2026-11-04T00:00:00Z',
+          }),
+        },
+      },
+    }));
+    const items = deletedItems(rows(), new Date());
+    const fxItem = items.find((i) => i.id === 'fx_txn');
+    expect(fxItem).toBeDefined();
+    expect(fxItem?.amount).toBe(1250);
+    expect(fxItem?.currency).toBe('USD');
+  });
 });

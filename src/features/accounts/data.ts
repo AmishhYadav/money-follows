@@ -1,7 +1,7 @@
 // Writes for accounts: add, edit, archive, delete, reconcile, transfer and order. Pure store
 // functions (no React), so tests can run them. Screens call these, then show the Undo toast.
 
-import { zonedToUtc } from '@core/dates.ts';
+import { clock, zonedNow, zonedToUtc } from '@core/dates.ts';
 import { txnDate } from '@core/ledger.ts';
 import { transferFx, type Rates } from '@core/networth.ts';
 import type { Account, AccountType, ColorName, Currency, LocalDate, Minor, Transaction } from '@core/types.ts';
@@ -104,8 +104,8 @@ export function reorderAccounts(ids: string[]): void {
 /** Today keeps the exact moment; another day keeps the current clock time on that day. */
 export function instantFor(date: LocalDate, today: LocalDate, timeZone: string): string {
   if (date === today) return new Date().toISOString();
-  const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
-  return zonedToUtc(date, clock, timeZone).toISOString();
+  const time = clock(zonedNow(timeZone).minutes);
+  return zonedToUtc(date, time, timeZone).toISOString();
 }
 
 function baseTransaction(): Omit<Transaction, 'kind' | 'amount' | 'currency' | 'fx_rate' | 'amount_base' | 'occurred_at' | 'note' | 'account_id' | 'to_account_id' | 'to_amount'> {

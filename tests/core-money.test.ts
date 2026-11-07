@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allocate, convert, formatCompact, formatMoney, moneyParts, parseAmount, splitEven, spokenMoney } from '@core/money.ts';
+import { allocate, convert, formatCompact, formatMoney, moneyParts, parseAmount, roundMinor, splitEven, spokenMoney } from '@core/money.ts';
 import { displayExpr, evaluate, exprFromMinor, pressKey, type Key } from '@core/calc.ts';
 import { daysLeftIn, localDateOf, periodOf, shiftPeriod } from '@core/dates.ts';
 import { payeeKey } from '@core/text.ts';
@@ -41,12 +41,22 @@ describe('money', () => {
     expect(formatCompact(120000000, { format: 'international' })).toBe('₹1.2M');
   });
 
+  it('rounds minor units safely and rejects non-finite values', () => {
+    expect(roundMinor(24.5)).toBe(25);
+    expect(roundMinor(-24.5)).toBe(-25);
+    expect(roundMinor(NaN)).toBe(0);
+    expect(roundMinor(Infinity)).toBe(0);
+    expect(roundMinor(-Infinity)).toBe(0);
+  });
+
   it('allocates with exact totals and a stable remainder', () => {
     expect(splitEven(1000, 3)).toEqual([334, 333, 333]);
     expect(allocate(1000, [1, 1, 1]).reduce((a, b) => a + b)).toBe(1000);
     expect(allocate(100, [50, 25, 25])).toEqual([50, 25, 25]);
     expect(allocate(-1000, [1, 1, 1])).toEqual([-334, -333, -333]);
     expect(allocate(7, [0, 0])).toEqual([7, 0]);
+    expect(allocate(1000, [NaN, 1])).toEqual([0, 1000]);
+    expect(allocate(NaN, [1, 1])).toEqual([0, 0]);
   });
 
   it('converts between currencies with different minor digits', () => {
@@ -106,6 +116,7 @@ describe('periods', () => {
     expect(periodOf('2027-01-10', 28)).toEqual({ start: '2026-12-28', end: '2027-01-27', month: '2027-01' });
     const feb = periodOf('2028-02-15');
     expect(feb.end).toBe('2028-02-29');
+    expect(shiftPeriod(periodOf('2026-11-03', 25), 1).start).toBe('2026-11-25');
     expect(shiftPeriod(periodOf('2026-11-03', 25), 1, 25).start).toBe('2026-11-25');
     expect(shiftPeriod(periodOf('2026-11-03'), -11).start).toBe('2025-12-01');
   });

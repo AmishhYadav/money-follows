@@ -167,12 +167,22 @@ export const CASCADE: Partial<Record<TableName, Array<{ table: TableName; key: s
 type AnyRow = Record<string, unknown> & { id: string; deleted_at?: string | null };
 
 /** Every live row in the set rooted at (table, id): the row itself and its cascaded children. */
-function collectSet(rows: Rows, table: TableName, id: string, match: (r: AnyRow) => boolean, out: Array<[TableName, string]>) {
+function collectSet(
+  rows: Rows,
+  table: TableName,
+  id: string,
+  match: (r: AnyRow) => boolean,
+  out: Array<[TableName, string]>,
+  visited: Set<string> = new Set(),
+) {
+  const key = `${table}:${id}`;
+  if (visited.has(key)) return;
+  visited.add(key);
   out.push([table, id]);
   for (const rule of CASCADE[table] ?? []) {
     const children = rows[rule.table] as unknown as Record<string, AnyRow>;
     for (const child of Object.values(children)) {
-      if (child[rule.key] === id && match(child)) collectSet(rows, rule.table, child.id, match, out);
+      if (child[rule.key] === id && match(child)) collectSet(rows, rule.table, child.id, match, out, visited);
     }
   }
 }

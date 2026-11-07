@@ -4,10 +4,11 @@ import { useDB, putMany, patch, patchProfile, TABLES, READ_ONLY, type TableName,
 import { parseCsv, serializeCsv, type CsvColumnMapping, type CsvParseResult, type CsvPresetId, type ParsedCsvRow } from '@core/csv';
 import { applyRules, matchPayeeMemory } from '@core/rules';
 import { isDuplicate } from '@core/dedupe';
-import { minorDigits } from '@core/money';
+import { convert, minorDigits } from '@core/money';
 import { localDateOf } from '@core/dates';
 import { fold } from '@core/text';
-import type { LocalDate, Profile, Rule, Transaction, UUID } from '@core/types';
+import type { Currency, LocalDate, Profile, Rule, Transaction, UUID } from '@core/types';
+import { lookupFallbackRate } from '@/features/settings/fx';
 
 export const BACKUP_SCHEMA_VERSION = 1;
 
@@ -173,15 +174,20 @@ export function commitCsvImport(items: ImportPreviewItem[], preset: CsvPresetId 
   const created: Transaction[] = chosen.map((item) => {
     const memory = matchPayeeMemory(existingPayees, item.payee);
     const row = item.row;
+    const acct = item.accountId ? state.rows.accounts[item.accountId] : undefined;
+    const currency = (row.currency || acct?.currency || baseCurrency) as Currency;
+    const isBase = currency.toUpperCase() === baseCurrency.toUpperCase();
+    const fx_rate = isBase ? 1 : (lookupFallbackRate(currency, baseCurrency) ?? 1);
+    const amount_base = isBase ? row.amount : convert(row.amount, fx_rate, currency, baseCurrency);
     return {
       id: crypto.randomUUID(),
       user_id: userId,
       deleted_at: null,
       kind: row.kind,
       amount: row.amount,
-      currency: row.currency || baseCurrency,
-      fx_rate: 1,
-      amount_base: row.amount,
+      currency,
+      fx_rate,
+      amount_base,
       account_id: item.accountId,
       to_account_id: null,
       to_amount: null,

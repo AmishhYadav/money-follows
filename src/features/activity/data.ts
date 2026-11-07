@@ -214,7 +214,7 @@ export function deletedItems(rows: ReturnType<typeof useDB.getState>['rows'], no
       kindLabel: t.kind === 'income' ? 'Income' : t.kind === 'transfer' ? 'Transfer' : t.kind === 'adjustment' ? 'Adjustment' : 'Expense',
       title: t.payee || cat?.name || (t.kind === 'transfer' ? 'Transfer' : 'Transaction'),
       subtitle: cat && t.payee ? cat.name : '',
-      amount: t.amount_base,
+      amount: Math.abs(t.amount),
       currency: t.currency,
       deleted_at: t.deleted_at,
       daysLeft: daysLeft(t.deleted_at, now),
