@@ -151,8 +151,9 @@ export function moneyParts(minor: Minor, opts: MoneyFormat = {}): MoneyParts {
   const digits = minorDigits(currency);
   const abs = Math.abs(minor);
   const factor = 10 ** digits;
-  const wholeUnits = Math.floor(abs / factor);
-  const fracUnits = abs - wholeUnits * factor;
+  // 'never' rounds to the nearest whole unit (₹2,859.79 reads ₹2,860), never truncates.
+  const wholeUnits = opts.fraction === 'never' ? Math.floor((abs + factor / 2) / factor) : Math.floor(abs / factor);
+  const fracUnits = opts.fraction === 'never' ? 0 : abs - wholeUnits * factor;
   const showFraction = digits > 0 && (opts.fraction === 'always' || (opts.fraction !== 'never' && fracUnits !== 0));
   const signMode = opts.sign ?? 'negative';
   const sign: MoneyParts['sign'] =

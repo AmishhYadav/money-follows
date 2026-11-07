@@ -17,7 +17,22 @@ type Loader = () => Promise<Record<string, unknown>>;
 const loaded = new Map<string, Record<string, unknown>>();
 
 // Feature screens are registered here as their waves land, e.g. `activity: () => import('@/features/activity/ActivityScreen')`.
-const raw: Record<string, Loader> = {};
+const raw: Record<string, Loader> = {
+  activity: () => import('@/features/activity/ActivityScreen'),
+  txn: () => import('@/features/activity/TransactionScreen'),
+  search: () => import('@/features/activity/SearchScreen'),
+  inbox: () => import('@/features/activity/InboxScreen'),
+  deleted: () => import('@/features/activity/DeletedScreen'),
+  plan: () => import('@/features/plan/PlanScreen'),
+  budgetSetup: () => import('@/features/budgets/SetupWizard'),
+  budget: () => import('@/features/budgets/BudgetScreen'),
+  accounts: () => import('@/features/accounts/AccountsScreen'),
+  account: () => import('@/features/accounts/AccountScreen'),
+  networth: () => import('@/features/accounts/NetWorthScreen'),
+  categories: () => import('@/features/categories/CategoriesScreen'),
+  category: () => import('@/features/categories/CategoryScreen'),
+  modes: () => import('@/features/categories/ModesScreen'),
+};
 
 type Key = string;
 
@@ -47,11 +62,22 @@ export function lazyRoute(key: Key, name: string): ScreenRoute {
 
 const screens: ScreenRoute[] = [
   { index: true, element: <HomeScreen /> },
-  { path: 'activity', element: <Placeholder title="Activity" note="Every transaction by day, with search, filters and the review inbox." /> },
-  { path: 'plan', element: <Placeholder title="Plan" note="Budgets, bills and subscriptions, goals and loans." /> },
+  { path: 'activity', ...lazyRoute('activity', 'ActivityScreen') },
+  { path: 'txn/:id', ...lazyRoute('txn', 'TransactionScreen') },
+  { path: 'search', ...lazyRoute('search', 'SearchScreen') },
+  { path: 'inbox', ...lazyRoute('inbox', 'InboxScreen') },
+  { path: 'deleted', ...lazyRoute('deleted', 'DeletedScreen') },
+  { path: 'plan', ...lazyRoute('plan', 'PlanScreen') },
+  { path: 'budgets/setup', ...lazyRoute('budgetSetup', 'SetupWizard') },
+  { path: 'budgets/:categoryId', ...lazyRoute('budget', 'BudgetScreen') },
   { path: 'insights', element: <Placeholder title="Insights" note="Trends, categories, cash flow and your monthly recap." /> },
   { path: 'people', element: <Placeholder title="People" note="Who owes you, who you owe, groups and trips." /> },
-  { path: 'accounts', element: <Placeholder title="Accounts" note="Balances, cards and net worth." back /> },
+  { path: 'accounts', ...lazyRoute('accounts', 'AccountsScreen') },
+  { path: 'accounts/:id', ...lazyRoute('account', 'AccountScreen') },
+  { path: 'networth', ...lazyRoute('networth', 'NetWorthScreen') },
+  { path: 'settings/categories', ...lazyRoute('categories', 'CategoriesScreen') },
+  { path: 'settings/categories/:id', ...lazyRoute('category', 'CategoryScreen') },
+  { path: 'settings/modes', ...lazyRoute('modes', 'ModesScreen') },
   { path: 'settings', element: <Placeholder title="Settings" note="Accounts, categories, budgets, automation and privacy." back /> },
   { path: '*', element: <NotFound /> },
 ];
