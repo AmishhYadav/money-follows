@@ -1,12 +1,28 @@
 # Money Follows: session handoff
 
-Last updated 2026-11-04 by Claude (session 1, end of Phase 0, hold-point decisions recorded). **Read this first, then continue from "Next steps".**
+Last updated 2026-11-07 by Claude (session 2, wave 1 landed and reviewed, at the wave 1 hold point). **Read this first, then continue from "Next steps".**
 
 ## Status
 
-**Phase 0 (foundation) is built, and the owner made the design hold-point decisions on 2026-11-04** (see "Hold-point decisions" below). They are recorded but **not yet applied in code**. The owner will continue development in a new session: apply those decisions first, then launch wave 1. Nothing is deployed: the code is on a private GitHub repo, and Vercel is not linked yet, so pushing `main` deploys nothing.
+**Wave 1 is built, reviewed, integrated and committed (2026-11-07). Waiting at the wave 1 hold point** for the owner's check before wave 2 (D people and splits, E recurring/bills/loans/goals, F insights and charts). The hold-point decisions (mint, glass toasts and sheet headers) are applied (`64898db`). Nothing is deployed; Vercel is not linked; nothing pushed this session.
 
-The approved plan is `~/.claude/plans/i-want-to-start-cozy-wilkinson.md`. Product and design intent: `PRODUCT.md`, `DESIGN.md`. Agent briefs: `FEATURES_PLAN.md`. Working rules: `CLAUDE.md`.
+Checks at `ed7d1d1`: typecheck clean, 280 tests in 16 files, `npx -y deno check api/index.ts _shared/core/*.ts` clean (Deno isn't installed globally; `npx -y deno` works), build green, integrated QA of every new route on iPhone light/dark and Mac with zero page errors.
+
+### Wave 1 summary (commits `7465094` A, `f1b2533` B, `41e9020` C, `ed7d1d1` lead wiring)
+- **A Quick Add + Activity:** `src/features/quickadd/**` (QuickAddSheet, Keypad, CategoryPicker, Chips, MoreFields, `slots.ts` registry with optional `initial?()`, templates, receipts, long press; `saveDraft` returns `{ txn, before, entries, created }`), `src/features/activity/**` (ActivityScreen + feed, filters and saved filters, TransactionRow, TransactionScreen, Search, Inbox, InboxRow, Deleted, BulkBar, Mac inspector). Core `search.ts`, `predict.ts`. `/activity?inbox=1` and `?search=1` work.
+- **B Accounts, categories, modes:** `src/features/accounts/**` (list, detail with running balance, AccountSheet, Reconcile, TransferSheet, CreditCardCard, NetWorthScreen, AccountPicker, AccountsStrip), `src/features/categories/**` (editor, merge, reorder, modes). Core `networth.ts` (sign of the balance decides asset vs owed), `creditcard.ts`.
+- **C Home + budgets:** Home on `core/budget.ts` (period swipe, safe to spend, forecast after day 5, `data-fly="home-total"`), `home/slots.ts` + `fallbacks.tsx`, `plan/PlanScreen.tsx` + `panels.ts` (budgets panel wired), `src/features/budgets/**` (panel, detail, sheet with "this month only" overrides and pins for closed months, 80/100% alerts once per period stored in `localStorage` `mf:budget-alerts`, setup wizard). The ₹2,859/₹2,860 mismatch was `fraction="never"` truncating; fixed at the source in `money.ts` `moneyParts` (now rounds).
+- **Lead wiring:** all wave 1 routes in `routes.tsx`; `homeSlots` = `{ accounts: AccountsStrip, inbox: InboxRow }`; Home's Recent uses A's `TransactionRow`.
+
+### Wave 1 follow-ups (for wave 2 to 4)
+- `quickAddSlots` is empty until D (`split`, `lines`) and E (`repeat`, `goal`) land. Editing a transaction doesn't yet rewrite slot rows (shares/lines): handle when D lands.
+- Swap B's `AccountPicker` into `quickadd/Chips.tsx` (AccountChip, transfer rows), `activity/FiltersSheet` and `BulkBar` (wave 4 or with D).
+- `useReserved` (budgets/select.ts) is the prototype bills sum; E swaps in `obligationsIn`. `usePlannedGoals` returns 0 until E.
+- Settings is still a Placeholder: categories (`/settings/categories`) and modes (`/settings/modes`) are routed but only reachable by URL on iPhone until agent I builds Settings (link them there).
+- No balance or net-worth charts yet (B ships `balanceSeries` / `networthSeries` for F).
+- `applyRules` isn't called by `saveDraft` (wave 4). `@person` search waits on D; the currency chip waits on I's `useFxRate`.
+- Activity on Mac shows both a "To review · 3" chip and the inbox row: consider dropping one in the copy pass. The red count badge on Activity (tab and sidebar) predates wave 1; recheck against "no ad-like badges" in wave 4.
+- Home can read "Under plan" while the forecast says "end ₹2,798 over" (bills still due count in the forecast, not the pace line). Honest, but review the wording with the owner.
 
 ## What the user asked for
 
@@ -84,7 +100,7 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 ## Next steps (in order)
 
 1. **Phase 0: done.** Shell, Home, Quick Add, onboarding, `api` skeleton, QA harness and docs are committed and reviewed; typecheck, 104 tests and the build are green.
-2. **Design hold point: decided (2026-11-04).** **Start the next session here:** apply the hold-point decisions (mint as the default tint; real glass on toasts and sheet headers), check them with `npm run qa:serve` + `npm run qa:shoot -- --devices iphone,mac --themes light,dark` (and `--engine chromium` for the blur), run typecheck, tests and build, commit. Then launch wave 1 per `FEATURES_PLAN.md` (read it fully first; at most 3 Sonnet agents, effort high).
+2. **Design hold point: applied (2026-11-07, `64898db`).** Previously: apply the hold-point decisions (mint as the default tint; real glass on toasts and sheet headers), check them with `npm run qa:serve` + `npm run qa:shoot -- --devices iphone,mac --themes light,dark` (and `--engine chromium` for the blur), run typecheck, tests and build, commit. Then launch wave 1 per `FEATURES_PLAN.md` (read it fully first; at most 3 Sonnet agents, effort high).
 3. **Backend go-live prerequisites:** deploy `api`, then apply `20261104000200_tick.sql`; create the Vercel project and link the GitHub repo; the owner creates their account. Push only the reviewed, green, backend-ready state.
-4. **Wave 1** (A Quick Add + Activity, B accounts/categories/modes, C Home + budgets), then hold. **Wave 2** (D people and splits, E recurring/bills/loans/goals, F insights and charts), then hold. **Wave 3** (G capture/rules/import, H Claude connector, I trust/notifications/settings), then hold. **Wave 4** integration, accessibility and performance passes, deploy. See `FEATURES_PLAN.md`. After each wave: review every changed file, typecheck, tests, `deno check`, build, visual QA, update this file, stop.
+4. **Wave 1: done (2026-11-07), at the hold point.** **Start the next session here:** once the owner has checked wave 1 (`npm run qa:preview`), launch wave 2 (D, E, F) per `FEATURES_PLAN.md`; brief them on the wave 1 follow-ups above that touch their areas (D: slots `split`/`lines`, edit rewriting shares, `@person`, `owed` Home slot; E: `useReserved` → `obligationsIn`, `usePlannedGoals`, `bills`/`goals` Home slots, plan panels; F: balance and net-worth charts, `insight` slot). **Wave 2** (D people and splits, E recurring/bills/loans/goals, F insights and charts), then hold. **Wave 3** (G capture/rules/import, H Claude connector, I trust/notifications/settings), then hold. **Wave 4** integration, accessibility and performance passes, deploy. See `FEATURES_PLAN.md`. After each wave: review every changed file, typecheck, tests, `deno check`, build, visual QA, update this file, stop.
 5. Open question: confirm the UPI app URL schemes (GPay, PhonePe, Paytm) on the real device before wave D ships.
