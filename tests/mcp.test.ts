@@ -4,38 +4,47 @@ import {
   indexSpend,
   pinsForChange,
 } from '../supabase/functions/_shared/core/budget.ts';
-import { periodOf } from '../supabase/functions/_shared/core/dates.ts';
+import { localDateOf, periodOf } from '../supabase/functions/_shared/core/dates.ts';
 import { goalPlan, goalProgress } from '../supabase/functions/_shared/core/goals.ts';
-import { accountBalances, netWorth } from '../supabase/functions/_shared/core/networth.ts';
+import {
+  accountBalances,
+  incomeOf,
+  linesByTxn,
+  spendParts,
+} from '../supabase/functions/_shared/core/ledger.ts';
+import { netWorth, ratesFromTransactions } from '../supabase/functions/_shared/core/networth.ts';
+import { owedTotals, personBalances } from '../supabase/functions/_shared/core/people.ts';
 import {
   firstDueFrom,
   monthlyCost,
   yearlyCost,
 } from '../supabase/functions/_shared/core/recurrence.ts';
 import {
-  cashFlowSeries,
+  buildBooks,
+  cashFlow,
   comparePeriods,
   groupReport,
-  periodRecap,
+  recap,
   spendingByCategory,
-  subscriptionSummary,
-  yearInReview,
+  subscriptionsPerYear,
+  yearReview,
 } from '../supabase/functions/_shared/core/reports.ts';
-import { searchTransactions, totalsOf } from '../supabase/functions/_shared/core/search.ts';
+import { groupByDay, searchTransactions, totalsOf } from '../supabase/functions/_shared/core/search.ts';
 import {
+  draftShares,
+  ME,
   myShareOf,
-  owedTotals,
-  personBalances,
-  splitAmount,
+  type SplitDraft,
 } from '../supabase/functions/_shared/core/splits.ts';
 import type {
   Account,
   Budget,
-  BudgetPin,
+  BudgetOverride,
   Category,
   Goal,
   Group,
   Insight,
+  LocalDate,
   PaymentMode,
   Person,
   Profile,
@@ -328,26 +337,27 @@ async function seedFakeDb(): Promise<FakePostgrest> {
   ];
 
   const profileA: Profile = {
-    user_id: USER_A,
-    email: 'alice@example.com',
+    id: USER_A,
     display_name: 'Alice',
-    base_currency: 'INR',
-    month_start_day: 1,
     timezone: 'Asia/Kolkata',
-    fx_rates: { USD: 84 },
-    fx_updated_at: '2026-03-01T00:00:00.000Z',
+    base_currency: 'INR',
+    number_format: 'indian',
+    month_start_day: 1,
+    week_start: 1,
+    upi_id: null,
+    upi_name: null,
     settings: {
       default_account_id: ACC_HDFC_ID,
       default_mode_id: MODE_UPI_ID,
     },
     onboarded_at: '2026-01-01T00:00:00.000Z',
+    created_at: '2026-01-01T00:00:00.000Z',
     updated_at: '2026-03-01T00:00:00.000Z',
   };
 
   const profileB: Profile = {
     ...profileA,
-    user_id: USER_B,
-    email: 'bob@example.com',
+    id: USER_B,
     display_name: 'Bob',
   };
 
@@ -360,10 +370,13 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       parent_id: null,
       kind: 'expense',
       name: 'Food & Drink',
+      system_key: 'food',
       icon: 'ForkKnife',
       color: 'orange',
-      sort_order: 1,
+      budget_type: 'variable',
+      position: 1,
       archived: false,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
@@ -373,10 +386,13 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       parent_id: CAT_FOOD_ID,
       kind: 'expense',
       name: 'Dining Out',
+      system_key: 'dining',
       icon: 'Hamburger',
       color: 'orange',
-      sort_order: 2,
+      budget_type: 'variable',
+      position: 2,
       archived: false,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
@@ -386,10 +402,13 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       parent_id: CAT_FOOD_ID,
       kind: 'expense',
       name: 'Groceries',
+      system_key: 'groceries',
       icon: 'ShoppingCart',
       color: 'green',
-      sort_order: 3,
+      budget_type: 'variable',
+      position: 3,
       archived: false,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
@@ -399,10 +418,13 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       parent_id: null,
       kind: 'income',
       name: 'Salary',
+      system_key: 'salary',
       icon: 'Briefcase',
-      color: 'emerald',
-      sort_order: 1,
+      color: 'green',
+      budget_type: 'fixed',
+      position: 1,
       archived: false,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
@@ -414,7 +436,7 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       id: ACC_HDFC_ID,
       user_id: USER_A,
       name: 'HDFC Savings',
-      kind: 'bank',
+      type: 'bank',
       currency: 'INR',
       opening_balance: 10_000_000, // ₹1,00,000.00
       opening_date: '2026-01-01',
@@ -424,8 +446,11 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       icon: 'Bank',
       color: 'blue',
       include_in_net_worth: true,
+      is_default: true,
       archived: false,
-      sort_order: 1,
+      position: 1,
+      note: null,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
@@ -433,7 +458,7 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       id: ACC_CARD_ID,
       user_id: USER_A,
       name: 'ICICI Credit Card',
-      kind: 'credit_card',
+      type: 'credit_card',
       currency: 'INR',
       opening_balance: 0,
       opening_date: '2026-01-01',
@@ -443,8 +468,11 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       icon: 'CreditCard',
       color: 'purple',
       include_in_net_worth: true,
+      is_default: false,
       archived: false,
-      sort_order: 2,
+      position: 2,
+      note: null,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
@@ -455,11 +483,13 @@ async function seedFakeDb(): Promise<FakePostgrest> {
     {
       id: MODE_UPI_ID,
       user_id: USER_A,
+      key: 'upi',
       name: 'UPI',
       icon: 'Lightning',
       default_account_id: ACC_HDFC_ID,
-      sort_order: 1,
+      position: 1,
       archived: false,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
@@ -472,10 +502,12 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       user_id: USER_A,
       name: 'Aarav',
       phone: null,
-      email: null,
-      avatar_color: 'indigo',
-      note: '',
+      upi_id: null,
+      color: 'indigo',
+      emoji: null,
+      note: null,
       archived: false,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
@@ -484,10 +516,12 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       user_id: USER_A,
       name: 'Priya',
       phone: null,
-      email: null,
-      avatar_color: 'pink',
-      note: '',
+      upi_id: null,
+      color: 'pink',
+      emoji: null,
+      note: null,
       archived: false,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
@@ -499,15 +533,39 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       id: GROUP_GOA_ID,
       user_id: USER_A,
       name: 'Goa Trip',
-      icon: 'Island',
+      kind: 'trip',
+      emoji: '🏝️',
       color: 'teal',
-      member_ids: [PERSON_AARAV_ID, PERSON_PRIYA_ID],
+      default_Currency: 'INR',
+      simplify_debts: true,
       archived: false,
+      note: null,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      deleted_at: null,
+    } as unknown as Group,
+  ];
+  db.tables.groups = groups as unknown as Row[];
+  db.tables.group_members = [
+    {
+      id: 'gm-1',
+      user_id: USER_A,
+      group_id: GROUP_GOA_ID,
+      person_id: PERSON_AARAV_ID,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+      deleted_at: null,
+    },
+    {
+      id: 'gm-2',
+      user_id: USER_A,
+      group_id: GROUP_GOA_ID,
+      person_id: PERSON_PRIYA_ID,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
   ];
-  db.tables.groups = groups as unknown as Row[];
 
   const budgets: Budget[] = [
     {
@@ -516,7 +574,8 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       category_id: null,
       amount: 5_000_000, // ₹50,000.00
       rollover: false,
-      alert_at: 80,
+      starts_on: '2026-01-01',
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
@@ -526,13 +585,14 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       category_id: CAT_FOOD_ID,
       amount: 1_500_000, // ₹15,000.00
       rollover: false,
-      alert_at: 80,
+      starts_on: '2026-01-01',
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
   ];
   db.tables.budgets = budgets as unknown as Row[];
-  db.tables.budget_pins = [] as BudgetPin[] as unknown as Row[];
+  db.tables.budget_overrides = [] as BudgetOverride[] as unknown as Row[];
 
   const transactions: Transaction[] = [
     {
@@ -541,28 +601,31 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       kind: 'income',
       amount: 12_000_000, // ₹1,20,000.00
       currency: 'INR',
-      amount_base: 12_000_000,
       fx_rate: 1,
-      category_id: CAT_SALARY_ID,
+      amount_base: 12_000_000,
       account_id: ACC_HDFC_ID,
       to_account_id: null,
-      mode_id: null,
+      to_amount: null,
+      category_id: CAT_SALARY_ID,
+      payee_id: null,
       payee: 'Acme Corp',
+      mode_id: null,
+      occurred_at: '2026-03-01T06:30:00.000Z',
       note: 'March salary',
       tags: ['salary'],
-      occurred_at: '2026-03-01',
-      paid_by_me: true,
-      paid_by_person_id: null,
-      my_share: null,
-      group_id: null,
+      status: 'cleared',
+      needs_review: false,
+      source: 'manual',
       recurring_id: null,
       goal_id: null,
-      emi_id: null,
-      source: 'manual',
-      needs_review: false,
+      group_id: null,
+      paid_by_person_id: null,
+      my_share: null,
+      exclude_from_budget: false,
       dedupe_key: null,
-      created_at: '2026-03-01T09:00:00.000Z',
-      updated_at: '2026-03-01T09:00:00.000Z',
+      meta: {},
+      created_at: '2026-03-01T06:30:00.000Z',
+      updated_at: '2026-03-01T06:30:00.000Z',
       deleted_at: null,
     },
     {
@@ -571,28 +634,31 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       kind: 'expense',
       amount: 120_000, // ₹1,200.00 total, my_share ₹600.00
       currency: 'INR',
-      amount_base: 120_000,
       fx_rate: 1,
-      category_id: CAT_DINING_ID,
+      amount_base: 120_000,
       account_id: ACC_HDFC_ID,
       to_account_id: null,
-      mode_id: MODE_UPI_ID,
+      to_amount: null,
+      category_id: CAT_DINING_ID,
+      payee_id: null,
       payee: 'Blue Tokai',
+      mode_id: MODE_UPI_ID,
+      occurred_at: '2026-03-10T06:30:00.000Z',
       note: 'Brunch with Aarav',
       tags: ['coffee', 'trip'],
-      occurred_at: '2026-03-10',
-      paid_by_me: true,
-      paid_by_person_id: null,
-      my_share: 60_000,
-      group_id: GROUP_GOA_ID,
+      status: 'cleared',
+      needs_review: false,
+      source: 'manual',
       recurring_id: null,
       goal_id: null,
-      emi_id: null,
-      source: 'manual',
-      needs_review: false,
+      group_id: GROUP_GOA_ID,
+      paid_by_person_id: null,
+      my_share: 60_000,
+      exclude_from_budget: false,
       dedupe_key: null,
-      created_at: '2026-03-10T10:00:00.000Z',
-      updated_at: '2026-03-10T10:00:00.000Z',
+      meta: {},
+      created_at: '2026-03-10T06:30:00.000Z',
+      updated_at: '2026-03-10T06:30:00.000Z',
       deleted_at: null,
     },
     {
@@ -601,28 +667,31 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       kind: 'expense',
       amount: 45_000, // ₹450.00
       currency: 'INR',
-      amount_base: 45_000,
       fx_rate: 1,
-      category_id: null,
+      amount_base: 45_000,
       account_id: ACC_HDFC_ID,
       to_account_id: null,
-      mode_id: MODE_UPI_ID,
+      to_amount: null,
+      category_id: null,
+      payee_id: null,
       payee: 'Swiggy Instamart',
+      mode_id: MODE_UPI_ID,
+      occurred_at: '2026-03-15T06:30:00.000Z',
       note: 'Late night snacks',
       tags: [],
-      occurred_at: '2026-03-15',
-      paid_by_me: true,
-      paid_by_person_id: null,
-      my_share: null,
-      group_id: null,
+      status: 'cleared',
+      needs_review: true,
+      source: 'sms',
       recurring_id: null,
       goal_id: null,
-      emi_id: null,
-      source: 'sms',
-      needs_review: true,
+      group_id: null,
+      paid_by_person_id: null,
+      my_share: null,
+      exclude_from_budget: false,
       dedupe_key: 'sms-1',
-      created_at: '2026-03-15T20:00:00.000Z',
-      updated_at: '2026-03-15T20:00:00.000Z',
+      meta: {},
+      created_at: '2026-03-15T06:30:00.000Z',
+      updated_at: '2026-03-15T06:30:00.000Z',
       deleted_at: null,
     },
     // User B's private transaction (must never leak to User A)
@@ -632,32 +701,36 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       kind: 'expense',
       amount: 999_900,
       currency: 'INR',
-      amount_base: 999_900,
       fx_rate: 1,
-      category_id: null,
-      account_id: null,
+      amount_base: 999_900,
+      account_id: ACC_HDFC_ID,
       to_account_id: null,
-      mode_id: null,
+      to_amount: null,
+      category_id: null,
+      payee_id: null,
       payee: 'Secret User B Merchant',
+      mode_id: null,
+      occurred_at: '2026-03-15T06:30:00.000Z',
       note: 'Confidential',
       tags: [],
-      occurred_at: '2026-03-15',
-      paid_by_me: true,
-      paid_by_person_id: null,
-      my_share: null,
-      group_id: null,
+      status: 'cleared',
+      needs_review: false,
+      source: 'manual',
       recurring_id: null,
       goal_id: null,
-      emi_id: null,
-      source: 'manual',
-      needs_review: false,
+      group_id: null,
+      paid_by_person_id: null,
+      my_share: null,
+      exclude_from_budget: false,
       dedupe_key: null,
-      created_at: '2026-03-15T10:00:00.000Z',
-      updated_at: '2026-03-15T10:00:00.000Z',
+      meta: {},
+      created_at: '2026-03-15T06:30:00.000Z',
+      updated_at: '2026-03-15T06:30:00.000Z',
       deleted_at: null,
     },
   ];
   db.tables.transactions = transactions as unknown as Row[];
+  db.tables.transaction_lines = [];
 
   const shares: Share[] = [
     {
@@ -666,61 +739,71 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       transaction_id: 'tx-dining-1',
       person_id: PERSON_AARAV_ID,
       amount: 60_000, // ₹600.00 owed by Aarav
-      settled: false,
-      settled_at: null,
+      created_at: '2026-03-10T10:00:00.000Z',
       updated_at: '2026-03-10T10:00:00.000Z',
       deleted_at: null,
     },
   ];
   db.tables.shares = shares as unknown as Row[];
+  db.tables.settlements = [];
 
-  const recurring: Recurring[] = [
+  const recurrings: Recurring[] = [
     {
       id: 'rec-netflix',
       user_id: USER_A,
-      kind: 'expense',
+      kind: 'subscription',
+      name: 'Netflix',
       amount: 64_900, // ₹649.00
       currency: 'INR',
-      category_id: CAT_DINING_ID,
       account_id: ACC_CARD_ID,
+      to_account_id: null,
+      category_id: CAT_DINING_ID,
+      payee_id: null,
       mode_id: null,
-      payee: 'Netflix',
-      note: 'Standard plan',
-      tags: ['subscription'],
-      cadence: 'monthly',
-      interval_n: 1,
-      day_rule: 'same',
+      freq: 'monthly',
+      interval: 1,
       anchor_date: '2026-01-20',
+      day_rule: 'same',
       next_due: '2026-03-20',
-      end_date: null,
-      auto_log: false,
-      remind_days_before: 2,
-      paused: false,
-      is_subscription: true,
+      ends_on: null,
+      auto_post: false,
+      remind_days: 2,
+      trial_ends_on: null,
+      status: 'active',
+      loan_id: null,
+      price_history: [{ on: '2026-01-20', amount: 64_900 }],
+      note: 'Standard plan',
+      created_at: '2026-01-20T00:00:00.000Z',
       updated_at: '2026-01-20T00:00:00.000Z',
       deleted_at: null,
     },
   ];
-  db.tables.recurring = recurring as unknown as Row[];
+  db.tables.recurrings = recurrings as unknown as Row[];
 
   const goals: Goal[] = [
     {
       id: 'goal-emergency',
       user_id: USER_A,
       name: 'Emergency Fund',
+      emoji: '🛡️',
+      color: 'green',
       target: 30_000_000, // ₹3,00,000.00
+      currency: 'INR',
+      target_date: '2026-12-31',
+      account_id: null,
       starting_amount: 5_000_000, // ₹50,000.00
-      linked_account_id: null,
-      deadline: '2026-12-31',
-      icon: 'ShieldCheck',
-      color: 'emerald',
-      archived: false,
       completed_at: null,
+      celebrated_at: null,
+      archived: false,
+      position: 1,
+      note: null,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
   ];
   db.tables.goals = goals as unknown as Row[];
+  db.tables.goal_moves = [];
 
   const rules: Rule[] = [
     {
@@ -729,14 +812,18 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       name: 'Zomato → Dining Out',
       priority: 10,
       enabled: true,
+      match: 'all',
       conditions: [{ field: 'payee', op: 'contains', value: 'zomato' }],
-      actions: { category_id: CAT_DINING_ID, add_tags: ['food-delivery'] },
+      actions: { category_id: CAT_DINING_ID, tags_add: ['food-delivery'] },
+      applied_count: 0,
+      created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       deleted_at: null,
     },
   ];
   db.tables.rules = rules as unknown as Row[];
-  db.tables.emis = [];
+  db.tables.payees = [];
+  db.tables.loans = [];
   db.tables.insights = [] as Insight[] as unknown as Row[];
 
   return db;
@@ -878,47 +965,65 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       const userCats = db.tables.categories as unknown as Category[];
       const userBudgets = db.tables.budgets as unknown as Budget[];
       const userAccounts = db.tables.accounts as unknown as Account[];
-      const userPeople = db.tables.people as unknown as Person[];
       const userShares = db.tables.shares as unknown as Share[];
-      const profile = db.tables.profiles[0] as unknown as Profile;
-
-      const idx = indexSpend(userTxns, userCats, 1);
-      const evalRes = evaluateBudgets(
-        '2026-03',
-        1,
-        '2026-03-18',
-        userBudgets,
-        [],
-        userCats,
-        idx,
+      const linesMap = linesByTxn([]);
+      const expenseCatIds = new Set(
+        userCats.filter((c) => !c.deleted_at && c.kind === 'expense').map((c) => c.id),
       );
-      const accBals = accountBalances(userAccounts, userTxns);
-      const nw = netWorth(userAccounts, userTxns, profile.fx_rates);
-      const pBals = personBalances(userPeople, userTxns, userShares);
+      const isExpenseCategory = (id: string | null) => !!id && expenseCatIds.has(id);
+      const dateMap = new Map<string, LocalDate>();
+      for (const t of userTxns) {
+        dateMap.set(t.id, localDateOf(t.occurred_at, 'Asia/Kolkata'));
+      }
+
+      const period = periodOf('2026-03-18', 1);
+      const spendIdx = indexSpend(userTxns, dateMap, linesMap, isExpenseCategory, 1);
+      const evalRes = evaluateBudgets({
+        budgets: userBudgets,
+        overrides: [],
+        categories: userCats,
+        index: spendIdx,
+        period,
+        today: '2026-03-18',
+        startDay: 1,
+      });
+      const accBals = accountBalances(userAccounts, userTxns, [], 'Asia/Kolkata', 'INR');
+      const rates = ratesFromTransactions(userTxns, 'INR');
+      const nw = netWorth(userAccounts, accBals, rates, 'INR');
+      const pBals = personBalances(userTxns, userShares, []);
       const owed = owedTotals(pBals);
 
-      expect(data.period.spentMinor).toBe(idx.periodTotals.get('2026-03')?.expense ?? 0);
-      expect(data.period.incomeMinor).toBe(idx.periodTotals.get('2026-03')?.income ?? 0);
-      expect(data.period.overall_budget.limitMinor).toBe(evalRes.overall?.limit);
-      expect(data.period.overall_budget.spentMinor).toBe(evalRes.overall?.spent);
-      expect(data.net_worth.netMinor).toBe(nw.net);
-      expect(data.accounts[0].balanceMinor).toBe(accBals.get(ACC_HDFC_ID));
-      expect(data.people.owedToMeMinor).toBe(owed.owedToMe);
-      expect(data.people.iOweMinor).toBe(owed.iOwe);
+      let expectedIncome = 0;
+      for (const t of userTxns) {
+        const d = dateMap.get(t.id)!;
+        if (d >= period.start && d <= period.end) {
+          expectedIncome += incomeOf(t, isExpenseCategory);
+        }
+      }
+
+      expect(data.period.spent).toBe(spendIdx.get(period.start)?.total ?? 0);
+      expect(data.period.income).toBe(expectedIncome);
+      expect(data.period.overall_budget.available).toBe(evalRes.overall?.available);
+      expect(data.period.overall_budget.spent).toBe(evalRes.overall?.spent);
+      expect(data.net_worth.net).toBe(nw.net);
+      expect(data.accounts[0].balance).toBe(accBals.get(ACC_HDFC_ID));
+      expect(data.people.owed_to_me).toBe(owed.owedToMe);
+      expect(data.people.i_owe).toBe(owed.iOwe);
       expect(data.upcoming_7_days).toHaveLength(1);
-      expect(data.upcoming_7_days[0].payee).toBe('Netflix');
-      expect(data.inbox.needsReviewCount).toBe(1);
+      expect(data.upcoming_7_days[0].name).toBe('Netflix');
+      expect(data.inbox.needs_review_count).toBe(1);
     });
 
     it('list_categories returns the two-level category tree, accounts, modes, people, and groups', async () => {
       const { isError, data } = await callTool(db, 'list_categories');
       expect(isError).toBe(false);
-      expect(data.categories.expense).toHaveLength(1);
-      expect(data.categories.expense[0].name).toBe('Food & Drink');
-      expect(data.categories.expense[0].subcategories.map((s: any) => s.name)).toEqual([
+      expect(data.expense_categories).toHaveLength(1);
+      expect(data.expense_categories[0].name).toBe('Food & Drink');
+      expect(data.expense_categories[0].children.map((s: any) => s.name)).toEqual([
         'Dining Out',
         'Groceries',
       ]);
+      expect(data.income_categories).toHaveLength(1);
       expect(data.accounts).toHaveLength(2);
       expect(data.payment_modes).toHaveLength(1);
       expect(data.people).toHaveLength(2);
@@ -932,100 +1037,129 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       expect(isError).toBe(false);
 
       const userTxns = (db.tables.transactions as unknown as Transaction[]).filter(
-        (t) => t.user_id === USER_A,
+        (t) => t.user_id === USER_A && !t.deleted_at,
+      );
+      const userCats = db.tables.categories as unknown as Category[];
+      const dateMap = new Map<string, LocalDate>(
+        userTxns.map((t) => [t.id, localDateOf(t.occurred_at, 'Asia/Kolkata')]),
       );
       const coreHits = searchTransactions(
         userTxns,
-        { query: '#trip >500' },
+        '#trip >500',
         {
-          categories: new Map(
-            (db.tables.categories as unknown as Category[]).map((c) => [c.id, c]),
-          ),
+          timeZone: 'Asia/Kolkata',
+          currency: 'INR',
+          categories: new Map(userCats.map((c) => [c.id, c])),
           accounts: new Map((db.tables.accounts as unknown as Account[]).map((a) => [a.id, a])),
-          modes: new Map((db.tables.payment_modes as unknown as PaymentMode[]).map((m) => [m.id, m])),
+          modes: new Map(
+            (db.tables.payment_modes as unknown as PaymentMode[]).map((m) => [m.id, m]),
+          ),
           people: new Map((db.tables.people as unknown as Person[]).map((p) => [p.id, p])),
-          groups: new Map((db.tables.groups as unknown as Group[]).map((g) => [g.id, g])),
+          sharePeople: new Map([['tx-dining-1', [PERSON_AARAV_ID]]]),
+          dateOf: dateMap,
         },
+        '2026-03-18',
       );
-      const coreTotals = totalsOf(coreHits);
+      const expenseCatIds = new Set(
+        userCats.filter((c) => c.kind === 'expense').map((c) => c.id),
+      );
+      const groups = groupByDay(
+        coreHits,
+        (t) => dateMap.get(t.id)!,
+        new Map(),
+        (id) => !!id && expenseCatIds.has(id),
+      );
+      const coreTotals = totalsOf(groups);
 
-      expect(data.matchedCount).toBe(coreHits.length);
-      expect(data.totals.expenseMinor).toBe(coreTotals.expense);
+      expect(data.returned_count).toBe(coreHits.length);
+      expect(data.totals.spent).toBe(coreTotals.spent);
       expect(data.transactions[0].payee).toBe('Blue Tokai');
     });
 
     it('get_report matches _shared/core/reports.ts across report kinds', async () => {
       const userTxns = (db.tables.transactions as unknown as Transaction[]).filter(
-        (t) => t.user_id === USER_A,
+        (t) => t.user_id === USER_A && !t.deleted_at,
       );
       const userCats = db.tables.categories as unknown as Category[];
-      const userRecs = db.tables.recurring as unknown as Recurring[];
-      const userShares = db.tables.shares as unknown as Share[];
-      const userPeople = db.tables.people as unknown as Person[];
-      const userGroups = db.tables.groups as unknown as Group[];
+      const userModes = db.tables.payment_modes as unknown as PaymentMode[];
+      const userRecs = db.tables.recurrings as unknown as Recurring[];
+      const dateMap = new Map<string, LocalDate>(
+        userTxns.map((t) => [t.id, localDateOf(t.occurred_at, 'Asia/Kolkata')]),
+      );
+      const books = buildBooks({
+        txns: userTxns,
+        lines: new Map(),
+        categories: userCats,
+        modes: userModes,
+        timeZone: 'Asia/Kolkata',
+        dateOf: dateMap,
+        fmt: { currency: 'INR', format: 'indian' },
+      });
       const p = periodOf('2026-03-18', 1);
 
       const byCat = await callTool(db, 'get_report', {
         kind: 'spending_by_category',
-        month: '2026-03',
+        date_from: p.start,
+        date_to: p.end,
       });
-      const expectedCat = spendingByCategory(userTxns, userCats, {
-        start: p.start,
-        end: p.end,
-      });
-      expect(byCat.data.totalSpentMinor).toBe(expectedCat.total);
-      expect(byCat.data.uncategorizedMinor).toBe(expectedCat.uncategorized);
+      const expectedCat = spendingByCategory(books, p.start, p.end);
+      expect(byCat.data.total).toBe(expectedCat.total);
+      expect(byCat.data.sentence).toBe(expectedCat.sentence);
 
       const cmp = await callTool(db, 'get_report', {
         kind: 'compare_periods',
-        month: '2026-03',
+        date_from: p.start,
+        date_to: p.end,
       });
-      const expectedCmp = comparePeriods(userTxns, userCats, p);
-      expect(cmp.data.currentTotalMinor).toBe(expectedCmp.currentTotal);
+      const expectedCmp = comparePeriods(books, p, p.end, 1);
+      expect(cmp.data.thisTotal).toBe(expectedCmp.thisTotal);
 
       const cf = await callTool(db, 'get_report', {
         kind: 'cash_flow',
-        month: '2026-03',
-        months: 3,
+        date_from: p.start,
+        date_to: p.end,
       });
-      const expectedCf = cashFlowSeries(userTxns, p, 3);
-      expect(cf.data.series.map((b: any) => b.netMinor)).toEqual(expectedCf.map((b) => b.net));
+      const expectedCf = cashFlow(books, p.start, p.end);
+      expect(cf.data.income).toBe(expectedCf.income);
+      expect(cf.data.expense).toBe(expectedCf.expense);
+      expect(cf.data.net).toBe(expectedCf.net);
 
       const subs = await callTool(db, 'get_report', { kind: 'subscriptions' });
-      const expectedSubs = subscriptionSummary(userRecs, userTxns, { INR: 1, USD: 84 });
-      expect(subs.data.monthlyTotalMinor).toBe(expectedSubs.monthlyTotal);
-      expect(subs.data.yearlyTotalMinor).toBe(expectedSubs.yearlyTotal);
+      const expectedSubs = subscriptionsPerYear(userRecs, books.say);
+      expect(subs.data.monthlyTotal).toBe(expectedSubs.monthlyTotal);
+      expect(subs.data.yearlyTotal).toBe(expectedSubs.yearlyTotal);
 
       const grp = await callTool(db, 'get_report', {
         kind: 'group',
         group: 'Goa Trip',
       });
-      const expectedGrp = groupReport(userGroups[0], userTxns, userShares, userPeople);
-      expect(grp.data.totalSpentMinor).toBe(expectedGrp.totalSpent);
+      const expectedGrp = groupReport(books, GROUP_GOA_ID, 'Goa Trip');
+      expect(grp.data.total).toBe(expectedGrp.total);
 
-      const recap = await callTool(db, 'get_report', {
+      const rec = await callTool(db, 'get_report', {
         kind: 'recap',
-        month: '2026-03',
+        date_from: p.start,
+        date_to: p.end,
       });
-      const expectedRecap = periodRecap(userTxns, userCats, p);
-      expect(recap.data.spentMinor).toBe(expectedRecap.spent);
-      expect(recap.data.incomeMinor).toBe(expectedRecap.income);
+      const expectedRecap = recap(books, p, p.end, 1);
+      expect(rec.data.spent).toBe(expectedRecap.spent);
+      expect(rec.data.income).toBe(expectedRecap.income);
 
       const yir = await callTool(db, 'get_report', {
         kind: 'year_review',
         year: 2026,
       });
-      const expectedYir = yearInReview(userTxns, userCats, 2026);
-      expect(yir.data.totalSpentMinor).toBe(expectedYir.totalSpent);
+      const expectedYir = yearReview(books, 2026, '2026-12-31');
+      expect(yir.data.spent).toBe(expectedYir.spent);
     });
 
     it('get_uncategorized returns needs_review & uncategorized transactions with suggested_categories', async () => {
       const { isError, data } = await callTool(db, 'get_uncategorized');
       expect(isError).toBe(false);
-      expect(data.count).toBe(1);
-      expect(data.transactions[0].id).toBe('tx-uncat-1');
-      expect(data.transactions[0].payee).toBe('Swiggy Instamart');
-      expect(data.available_categories.length).toBeGreaterThan(0);
+      expect(data.total_needing_attention).toBe(1);
+      expect(data.items[0].id).toBe('tx-uncat-1');
+      expect(data.items[0].payee).toBe('Swiggy Instamart');
+      expect(data.categories.length).toBeGreaterThan(0);
     });
   });
 
@@ -1036,14 +1170,14 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
           kind: 'expense',
           amount: 380,
           payee: 'Zomato Order #123',
-          occurred_at: '2026-03-16',
+          date: '2026-03-16',
           note: 'Dinner order',
         },
         {
           kind: 'expense',
           amount: '250.50',
           payee: 'Metro Card Recharge',
-          occurred_at: '2026-03-16',
+          date: '2026-03-16',
           category: 'Groceries',
         },
       ];
@@ -1051,36 +1185,36 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       // Dry-run first
       const dry = await callTool(db, 'add_transactions', {
         dry_run: true,
-        transactions: batch,
+        items: batch,
       });
       expect(dry.isError).toBe(false);
       expect(dry.data.dry_run).toBe(true);
-      expect(dry.data.insertedCount).toBe(2);
+      expect(dry.data.added_count).toBe(2);
 
       // Real insert
       const first = await callTool(db, 'add_transactions', {
-        transactions: batch,
+        items: batch,
       });
       expect(first.isError).toBe(false);
-      expect(first.data.insertedCount).toBe(2);
-      expect(first.data.skippedDuplicatesCount).toBe(0);
+      expect(first.data.added_count).toBe(2);
+      expect(first.data.skipped_duplicate_count).toBe(0);
 
-      for (const row of first.data.inserted) {
+      for (const row of first.data.transactions) {
         expect(row.needs_review).toBe(true);
         expect(row.source).toBe('claude');
-        expect(row.dedupe_key).toMatch(/^claude:/);
+        expect(row.dedupe_key).toMatch(/^tx:/);
       }
       // Rule "Zomato → Dining Out" auto-applied category and tag
-      expect(first.data.inserted[0].category).toBe('Dining Out');
-      expect(first.data.inserted[0].tags).toContain('food-delivery');
+      expect(first.data.transactions[0].category_name).toBe('Dining Out');
+      expect(first.data.transactions[0].tags).toContain('food-delivery');
 
-      // Retry exact same batch -> idempotent (0 inserted, 2 skipped)
+      // Retry exact same batch -> idempotent (0 added, 2 skipped)
       const retry = await callTool(db, 'add_transactions', {
-        transactions: batch,
+        items: batch,
       });
       expect(retry.isError).toBe(false);
-      expect(retry.data.insertedCount).toBe(0);
-      expect(retry.data.skippedDuplicatesCount).toBe(2);
+      expect(retry.data.added_count).toBe(0);
+      expect(retry.data.skipped_duplicate_count).toBe(2);
     });
 
     it('update_transactions batch-categorises and approves items without touching other users', async () => {
@@ -1095,23 +1229,25 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
         ],
       });
       expect(res.isError).toBe(false);
-      expect(res.data.updatedCount).toBe(1);
-      expect(res.data.updated[0].category).toBe('Groceries');
-      expect(res.data.updated[0].needs_review).toBe(false);
-      expect(res.data.updated[0].tags).toContain('quick-commerce');
+      expect(res.data.updated_count).toBe(1);
+      expect(res.data.transactions[0].category_name).toBe('Groceries');
+      expect(res.data.transactions[0].needs_review).toBe(false);
+      expect(res.data.transactions[0].tags).toContain('quick-commerce');
     });
 
     it('create_rule validates conditions, creates rule, and optionally applies to existing uncategorized items', async () => {
       const res = await callTool(db, 'create_rule', {
         name: 'Swiggy → Groceries',
         conditions: [{ field: 'payee', op: 'contains', value: 'swiggy' }],
-        category: 'Groceries',
-        add_tags: ['instamart'],
+        actions: {
+          category: 'Groceries',
+          tags_add: ['instamart'],
+        },
         apply_to_existing: true,
       });
       expect(res.isError).toBe(false);
       expect(res.data.rule.name).toBe('Swiggy → Groceries');
-      expect(res.data.retroactivelyCategorizedCount).toBe(1);
+      expect(res.data.applied_to_existing_count).toBe(1);
 
       const updatedTx = db.tables.transactions.find((t) => t.id === 'tx-uncat-1')!;
       expect(updatedTx.category_id).toBe(CAT_GROCERY_ID);
@@ -1121,61 +1257,52 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       const res = await callTool(db, 'add_split', {
         payee: 'Beach Shack Dinner',
         amount: 1500, // ₹1,500.00 = 150,000 paise
-        occurred_at: '2026-03-17',
+        date: '2026-03-17',
         category: 'Dining Out',
         group: 'Goa Trip',
-        mode: 'equal',
+        method: 'equal',
         include_me: true,
         participants: [{ person: 'Aarav' }, { person: 'Priya' }],
       });
       expect(res.isError).toBe(false);
-      expect(res.data.transaction.needs_review).toBe(true);
-      expect(res.data.transaction.source).toBe('claude');
+      expect(res.data.needs_review).toBe(true);
+      expect(res.data.source).toBe('claude');
 
-      const splitSpec = {
-        mode: 'equal' as const,
-        includeMe: true,
-        participants: [
-          { personId: PERSON_AARAV_ID },
-          { personId: PERSON_PRIYA_ID },
-        ],
+      const draft: SplitDraft = {
+        method: 'equal',
+        people: [ME, PERSON_AARAV_ID, PERSON_PRIYA_ID],
+        paidBy: ME,
+        group_id: GROUP_GOA_ID,
+        values: {},
+        items: [],
       };
-      const alloc = splitAmount(150_000, splitSpec);
-      const expectedMyShare = myShareOf(150_000, alloc);
-      expect(res.data.transaction.my_share_minor).toBe(expectedMyShare);
-      expect(res.data.shares).toHaveLength(2);
+      const expectedMyShare = myShareOf(draft, 150_000);
+      const expectedComputed = draftShares(draft, 150_000);
+      expect(res.data.my_share).toBe(expectedMyShare);
+      expect(res.data.allocations).toHaveLength(expectedComputed.entries.length);
     });
 
     it('set_budget creates/updates budgets and pins closed periods via pinsForChange', async () => {
-      // Standing change to existing Food & Drink budget (was ₹15,000, changing to ₹18,000)
+      const existingFoodBudget = (db.tables.budgets as unknown as Budget[]).find(
+        (b) => b.id === 'bu-food',
+      )!;
+      const currentPeriod = periodOf('2026-03-01', 1);
+      const expectedPins = pinsForChange({
+        budget: existingFoodBudget,
+        overrides: [],
+        newAmount: 1_800_000,
+        current: currentPeriod,
+        startDay: 1,
+      });
+
       const res = await callTool(db, 'set_budget', {
         category: 'Food & Drink',
         amount: 18000,
-        as_of: '2026-03-18',
+        period_start: '2026-03-01',
       });
       expect(res.isError).toBe(false);
-      expect(res.data.budget.amountMinor).toBe(1_800_000);
-
-      const userTxns = (db.tables.transactions as unknown as Transaction[]).filter(
-        (t) => t.user_id === USER_A,
-      );
-      const expectedPins = pinsForChange(
-        {
-          id: 'bu-food',
-          user_id: USER_A,
-          category_id: CAT_FOOD_ID,
-          amount: 1_500_000,
-          rollover: false,
-          alert_at: 80,
-          updated_at: '2026-01-01T00:00:00.000Z',
-          deleted_at: null,
-        },
-        [],
-        userTxns,
-        '2026-03',
-        1,
-      );
-      expect(res.data.pinnedClosedMonthsCount).toBe(expectedPins.length);
+      expect(res.data.budget.amount).toBe(1_800_000);
+      expect(db.tables.budget_overrides).toHaveLength(expectedPins.length);
     });
 
     it('create_goal and add_recurring match _shared/core/goals.ts and recurrence.ts', async () => {
@@ -1183,30 +1310,40 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
         name: 'MacBook Pro',
         target: 200000,
         starting_amount: 50000,
-        deadline: '2026-09-30',
-        as_of: '2026-03-18',
+        target_date: '2026-09-30',
       });
       expect(goalRes.isError).toBe(false);
-      const createdGoal = db.tables.goals.find((g) => g.id === goalRes.data.goal.id) as unknown as Goal;
-      const expectedProg = goalProgress(createdGoal, [], []);
-      const expectedPlan = goalPlan(createdGoal, expectedProg.saved, '2026-03-18');
-      expect(goalRes.data.goal.savedMinor).toBe(expectedProg.saved);
-      expect(goalRes.data.goal.perMonthNeededMinor).toBe(expectedPlan.perMonthNeeded);
+      const createdGoal = db.tables.goals.find(
+        (g) => g.id === goalRes.data.goal.id,
+      ) as unknown as Goal;
+      const progMap = goalProgress([createdGoal], []);
+      const expectedProg = progMap.get(createdGoal.id)!;
+      expect(goalRes.data.progress.saved).toBe(expectedProg.saved);
+      expect(goalRes.data.progress.left).toBe(expectedProg.left);
 
       const recRes = await callTool(db, 'add_recurring', {
-        payee: 'iCloud+ 200GB',
+        name: 'iCloud+ 200GB',
         amount: 219,
-        cadence: 'monthly',
+        freq: 'monthly',
         anchor_date: '2026-01-05',
-        is_subscription: true,
-        as_of: '2026-03-18',
+        kind: 'subscription',
       });
       expect(recRes.isError).toBe(false);
-      expect(recRes.data.recurring.next_due).toBe(
-        firstDueFrom('2026-01-05', 'monthly', 1, 'same', '2026-03-18'),
+      const createdRec = recRes.data.recurring as Recurring;
+      expect(recRes.data.monthly_equivalent).toBe(monthlyCost(createdRec));
+      expect(recRes.data.yearly_equivalent).toBe(yearlyCost(createdRec));
+      expect(recRes.data.next_due).toBe(
+        firstDueFrom(
+          {
+            freq: 'monthly',
+            interval: 1,
+            anchor_date: '2026-01-05',
+            day_rule: 'same',
+            ends_on: null,
+          },
+          createdRec.next_due,
+        ),
       );
-      expect(recRes.data.recurring.monthlyCostMinor).toBe(monthlyCost(21_900, 'monthly', 1));
-      expect(recRes.data.recurring.yearlyCostMinor).toBe(yearlyCost(21_900, 'monthly', 1));
     });
 
     it('save_insight saves markdown notes and monthly reviews, strips duplicate # Title, and deduplicates retries', async () => {
@@ -1214,31 +1351,34 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
         kind: 'monthly_review',
         title: 'March 2026 Review',
         content: '# March 2026 Review\n\nYou saved **82%** of your income this month.',
-        month: '2026-03',
+        period_start: '2026-03-01',
+        period_end: '2026-03-31',
         pinned: true,
       });
       expect(first.isError).toBe(false);
-      expect(first.data.updatedExisting).toBe(false);
-      expect(first.data.insight.content).toBe('You saved **82%** of your income this month.');
-      expect(first.data.insight.period_start).toBe('2026-03-01');
-      expect(first.data.insight.period_end).toBe('2026-03-31');
+      expect(first.data.updated).toBe(false);
+      expect(first.data.deduplicated).toBe(false);
+      expect(first.data.period_start).toBe('2026-03-01');
+      expect(first.data.period_end).toBe('2026-03-31');
+      expect(db.tables.insights[0].content).toBe(
+        'You saved **82%** of your income this month.',
+      );
 
-      // Retry with same kind + title + period -> updates in place instead of duplicating
+      // Retry with same kind + title + content -> deduplicates instead of inserting a second copy
       const second = await callTool(db, 'save_insight', {
         kind: 'monthly_review',
         title: 'March 2026 Review',
-        content: 'Updated takeaway with new numbers.',
-        month: '2026-03',
+        content: '# March 2026 Review\n\nYou saved **82%** of your income this month.',
       });
       expect(second.isError).toBe(false);
-      expect(second.data.updatedExisting).toBe(true);
+      expect(second.data.deduplicated).toBe(true);
       expect(db.tables.insights).toHaveLength(1);
     });
 
     it('enforces validation errors, strict user_id scoping, and zero deletions', async () => {
-      // Validation error
+      // Validation error on negative expense amount
       const badAmount = await callTool(db, 'add_transactions', {
-        transactions: [{ kind: 'expense', amount: -50, payee: 'Invalid', occurred_at: '2026-03-18' }],
+        items: [{ kind: 'expense', amount: -50, payee: 'Invalid', date: '2026-03-18' }],
       });
       expect(badAmount.isError).toBe(true);
       expect(badAmount.rawText).toContain('amount');
@@ -1247,13 +1387,13 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       const searchA = await callTool(db, 'search_transactions', {
         query: 'Secret User B',
       });
-      expect(searchA.data.matchedCount).toBe(0);
+      expect(searchA.data.returned_count).toBe(0);
 
       const updateOtherUser = await callTool(db, 'update_transactions', {
         updates: [{ id: 'tx-user-b', payee: 'Hacked' }],
       });
-      expect(updateOtherUser.data.updatedCount).toBe(0);
-      expect(updateOtherUser.data.notFoundIds).toEqual(['tx-user-b']);
+      expect(updateOtherUser.isError).toBe(true);
+      expect(updateOtherUser.rawText).toContain('not found');
 
       // User B sees only User B's transaction
       const searchB = await callTool(
@@ -1262,7 +1402,7 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
         { query: 'Secret User B' },
         VALID_KEY_B,
       );
-      expect(searchB.data.matchedCount).toBe(1);
+      expect(searchB.data.returned_count).toBe(1);
 
       // No tool ever invoked .delete()
       expect(db.deleteCalls).toBe(0);

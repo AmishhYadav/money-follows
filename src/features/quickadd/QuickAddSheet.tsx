@@ -9,11 +9,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowsDownUp, CaretDown, DotsThreeCircle, Star, X } from '@phosphor-icons/react';
 import { displayExpr, evaluate, exprFromMinor, hasOperator, pressKey, type Key } from '@core/calc.ts';
-import { localMinutesOf, weekdayOf } from '@core/dates.ts';
+import { addDays, localMinutesOf, weekdayOf } from '@core/dates.ts';
 import { payeeKey } from '@core/text.ts';
 import { convert, formatMoney } from '@core/money.ts';
 import { suggestCategories, type HistoryItem } from '@core/predict.ts';
-import type { Category, Template, TxnKind } from '@core/types.ts';
+import type { Category, Template, Transaction, TxnKind } from '@core/types.ts';
 import { useDB } from '@/data/store';
 import { useAccounts, useCategories, useLedger, useModes, useMoneyFormat, useNow, useTable, useTimeZone, useToday } from '@/data/hooks';
 import { haptic } from '@/lib/haptics';
@@ -37,25 +37,50 @@ import { prefillFromTemplate, removeTemplate, saveTemplate, templateName, useTem
 import { useLongPress } from './useLongPress';
 
 const LONG_PRESS_MS = 450;
+const predictionHistoryCache = new WeakMap<Transaction[], Map<string, HistoryItem[]>>();
+
+function predictionHistory(
+  txns: Transaction[],
+  dateOf: Map<string, string>,
+  timeZone: string,
+  today: string,
+  kind: TxnKind,
+): HistoryItem[] {
+  const wanted = kind === 'income' ? 'income' : 'expense';
+  const key = `${timeZone}:${today}:${wanted}`;
+  const cachedByKey = predictionHistoryCache.get(txns) ?? new Map<string, HistoryItem[]>();
+  const cached = cachedByKey.get(key);
+  if (cached) return cached;
+
+  const since = addDays(today, -180);
+  const history: HistoryItem[] = [];
+  for (const t of txns) {
+    const date = dateOf.get(t.id)!;
+    if (date < since || history.length >= 800) break;
+    if (t.kind !== wanted || !t.category_id) continue;
+    history.push({ category_id: t.category_id, hour: Math.floor(localMinutesOf(t.occurred_at, timeZone) / 60), weekday: weekdayOf(date) });
+  }
+
+  // Keep only the latest few day/type combinations for this stable ledger snapshot.
+  if (cachedByKey.size >= 4) {
+    const oldest = cachedByKey.keys().next().value;
+    if (oldest) cachedByKey.delete(oldest);
+  }
+  cachedByKey.set(key, history);
+  predictionHistoryCache.set(txns, cachedByKey);
+  return history;
+}
 
 /** The categories most likely next, ranked by payee memory, then this time and weekday, then frequency. */
 function usePredicted(kind: TxnKind, categories: Category[], typed: string): string[] {
   const { txns, dateOf } = useLedger();
   const tz = useTimeZone();
+  const today = useToday();
   const now = useNow();
   const payeeRows = useTable('payees');
   const wanted = kind === 'income' ? 'income' : 'expense';
   const pool = useMemo(() => categories.filter((c) => c.kind === wanted).map((c) => c.id), [categories, wanted]);
-  const history = useMemo(() => {
-    const out: HistoryItem[] = [];
-    const since = new Date(Date.now() - 180 * 86_400_000).toISOString();
-    for (const t of txns) {
-      if (t.occurred_at < since || out.length >= 800) break; // newest first
-      if (t.kind !== wanted || !t.category_id) continue;
-      out.push({ category_id: t.category_id, hour: Math.floor(localMinutesOf(t.occurred_at, tz) / 60), weekday: weekdayOf(dateOf.get(t.id)!) });
-    }
-    return out;
-  }, [txns, dateOf, tz, wanted]);
+  const history = useMemo(() => predictionHistory(txns, dateOf, tz, today, kind), [txns, dateOf, tz, today, kind]);
   const payees = useMemo(() => Object.values(payeeRows).filter((p) => !p.deleted_at), [payeeRows]);
   const key = payeeKey(typed);
   return useMemo(
