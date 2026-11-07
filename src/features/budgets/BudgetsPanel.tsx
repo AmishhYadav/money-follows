@@ -13,7 +13,7 @@ import { CategoryIcon } from '@/ui/CategoryIcon';
 import { ProgressBar } from '@/ui/Progress';
 import { useBudgetAlerts } from './alerts';
 import { BudgetSheet, type BudgetTarget } from './BudgetSheet';
-import { PeriodButtons, StatusLine, Whole, periodRange, periodTitle, toneOf, useSwipePeriods } from './parts';
+import { PeriodButtons, SpendLabel, StatusLine, Whole, periodRange, periodTitle, toneOf, useSwipePeriods } from './parts';
 import { useUsualSpend } from './select';
 
 const SEVERITY = { over: 0, close: 1, under: 2 } as const;
@@ -107,7 +107,7 @@ function OverallCard({ month, nudge }: { month: ReturnType<typeof useMonthView>;
         <CaretRight size={16} weight="bold" className="mt-1 shrink-0 text-ink-3" aria-hidden />
       </div>
       <p className="mt-0.5 text-footnote text-ink-2">
-        <Whole value={month.spent} size="inherit" tone={false} /> of <Whole value={ev.available} size="inherit" tone={false} />
+        <SpendLabel spent={month.spent} available={ev.available} />
         {ev.overridden ? ' · changed for this month' : ''}
       </p>
       <ProgressBar className="mt-3" value={ev.used} pace={month.current ? month.elapsed : undefined} tone={toneOf(ev.status)} label="Monthly budget used" />
@@ -142,7 +142,7 @@ function CategoryBudgetRow({ ev }: { ev: BudgetEval }) {
             {typeWord ? <span className="ml-1.5 text-footnote font-normal text-ink-2">{typeWord}</span> : null}
           </span>
           <span className="shrink-0 text-subhead text-ink-2">
-            <Whole value={ev.spent} size="inherit" tone={false} className="font-medium text-ink" /> of <Whole value={ev.available} size="inherit" tone={false} />
+          <span className="font-medium text-ink"><SpendLabel spent={ev.spent} available={ev.available} /></span>
           </span>
         </span>
         <ProgressBar className="mt-2" height={6} value={ev.used} pace={ev.pace && ev.pace.fraction < 1 ? ev.pace.fraction : undefined} tone={toneOf(ev.status, true)} label={`${cat.name} budget used`} />

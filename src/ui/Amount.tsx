@@ -3,7 +3,7 @@
 // money direction (income green with "+", spending in ink with no sign, transfers muted), the
 // "hide amounts" mask, the rolling digits, and what VoiceOver reads ("plus 5,000 rupees").
 
-import { memo } from 'react';
+import { memo, useCallback } from 'react';
 import { formatCompact, moneyParts, spokenMoney } from '@core/money.ts';
 import { useMoneyFormat } from '@/data/hooks';
 import { usePrefs } from '@/lib/prefs';
@@ -124,12 +124,15 @@ function CurrencySign({ big, children }: { big: boolean; children: string }) {
 export function useMoneyText() {
   const fmt = useMoneyFormat();
   const hidden = usePrefs((s) => s.hideAmounts);
-  return (minor: number, opts: { compact?: boolean; sign?: 'negative' | 'always' | 'never'; currency?: string } = {}) => {
-    const cur = opts.currency ?? fmt.currency;
-    if (hidden) return `${moneyParts(0, { currency: cur, format: fmt.format }).symbol}••••`;
-    const o = { currency: cur, format: fmt.format, sign: opts.sign };
-    if (opts.compact) return formatCompact(minor, o);
-    const p = moneyParts(minor, o);
-    return `${p.sign}${p.symbol}${p.whole}${p.fraction ? p.decimal + p.fraction : ''}`;
-  };
+  return useCallback(
+    (minor: number, opts: { compact?: boolean; sign?: 'negative' | 'always' | 'never'; currency?: string } = {}) => {
+      const cur = opts.currency ?? fmt.currency;
+      if (hidden) return `${moneyParts(0, { currency: cur, format: fmt.format }).symbol}••••`;
+      const o = { currency: cur, format: fmt.format, sign: opts.sign };
+      if (opts.compact) return formatCompact(minor, o);
+      const p = moneyParts(minor, o);
+      return `${p.sign}${p.symbol}${p.whole}${p.fraction ? p.decimal + p.fraction : ''}`;
+    },
+    [fmt.currency, fmt.format, hidden],
+  );
 }

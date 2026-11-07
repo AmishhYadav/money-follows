@@ -120,3 +120,13 @@ export function Whole({ value, currency, ...rest }: Omit<AmountProps, 'fraction'
   const fmt = useMoneyFormat();
   return <Amount {...rest} value={roundToUnit(value, currency ?? fmt.currency)} currency={currency} fraction="never" />;
 }
+
+/** Never render a negative rollover allowance as the denominator in a spending summary. */
+export function SpendLabel({ spent, available, showSpent = false }: { spent: number; available: number; showSpent?: boolean }) {
+  return (
+    <>
+      <Whole value={spent} size="inherit" tone={false} />
+      {available < 0 ? ' spent' : <>{showSpent ? ' spent' : ''} of <Whole value={available} size="inherit" tone={false} /></>}
+    </>
+  );
+}

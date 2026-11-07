@@ -147,9 +147,15 @@ export const splitSlot: QuickAddSlot<SplitDraft> = {
   },
 
   patchTxn(value, txn) {
-    if (txn.kind !== 'expense') return {};
     const { split: _old, ...meta } = (txn.meta ?? {}) as Record<string, unknown>;
-    if (isNoSplit(value)) return { my_share: null, paid_by_person_id: null, meta };
+    if (txn.kind !== 'expense' || isNoSplit(value)) {
+      return {
+        my_share: null,
+        paid_by_person_id: null,
+        group_id: null,
+        meta,
+      };
+    }
     const byFriend = value.paidBy !== ME;
     return {
       my_share: myShareOf(value, txn.amount),
@@ -162,8 +168,7 @@ export const splitSlot: QuickAddSlot<SplitDraft> = {
   },
 
   rows(value, txn) {
-    if (txn.kind !== 'expense') return [];
-    const wanted = isNoSplit(value) ? [] : shareRows(value, txn.amount);
+    const wanted = txn.kind !== 'expense' || isNoSplit(value) ? [] : shareRows(value, txn.amount);
     const saved = liveRows('shares', txn.id) as Share[];
     const at = new Date().toISOString();
     const out: Entries = [];
@@ -259,17 +264,17 @@ export const linesSlot: QuickAddSlot<LineDraft[]> = {
   },
 
   rows(value, txn) {
-    if (txn.kind !== 'expense') return [];
     const saved = (liveRows('transaction_lines', txn.id) as TransactionLine[]).sort((a, b) => a.position - b.position);
+    const wanted = txn.kind === 'expense' ? value : [];
     const at = new Date().toISOString();
     const out: Entries = [];
-    value.forEach((l, i) => {
+    wanted.forEach((l, i) => {
       const row = saved[i];
       const next = { category_id: l.category_id, amount: l.amount, note: l.note || null, position: i };
       if (!row) out.push(['transaction_lines', { ...rowBase(), transaction_id: txn.id, ...next }]);
       else if (row.category_id !== next.category_id || row.amount !== next.amount || row.note !== next.note || row.position !== i) out.push(['transaction_lines', { ...row, ...next }]);
     });
-    for (const row of saved.slice(value.length)) out.push(['transaction_lines', dropped(row, at)]);
+    for (const row of saved.slice(wanted.length)) out.push(['transaction_lines', dropped(row, at)]);
     return out;
   },
 

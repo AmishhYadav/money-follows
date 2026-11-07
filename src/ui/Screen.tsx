@@ -152,7 +152,9 @@ export function Screen({ title, subtitle, large = true, back, backTo = '/', back
       ) : null}
 
       <div className={`mx-auto ${maxW}`}>
-        <main className={`screen-bottom-pad px-4 ${large ? '' : 'pt-3'}`}>{children}</main>
+        <main id={page?.active ? 'main-content' : undefined} tabIndex={page?.active ? -1 : undefined} className={`screen-bottom-pad px-4 ${large ? '' : 'pt-3'}`}>
+          {children}
+        </main>
       </div>
     </div>
   );

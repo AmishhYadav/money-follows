@@ -76,7 +76,12 @@ export function useBudgetAlerts(set: BudgetSet, period: Period): ReadonlySet<str
         toast(`${name} is at 80%: ${whole(ev.spent)} of ${whole(ev.available)}, with ${plural(daysLeft, 'day')} left.`, { tone: 'info' });
       } else {
         haptic('warning');
-        toast(`${name} has reached its ${whole(ev.available)} limit, with ${plural(daysLeft, 'day')} left.`, { tone: 'info' });
+        toast(
+          ev.available < 0
+            ? `${name} is over by ${whole(ev.spent - ev.available)}, with ${plural(daysLeft, 'day')} left.`
+            : `${name} has reached its ${whole(ev.available)} limit, with ${plural(daysLeft, 'day')} left.`,
+          { tone: 'info' },
+        );
       }
     }
     if (changed) write(seen);

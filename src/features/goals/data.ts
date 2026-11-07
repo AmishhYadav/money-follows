@@ -14,20 +14,20 @@ import {
   type GoalProgress,
   type Milestone,
 } from '@core/goals.ts';
-import { roundMinor } from '@core/money.ts';
-import type { ColorName, Goal, GoalMove, LocalDate, Minor, Transaction } from '@core/types.ts';
+import type { ColorName, Currency, Goal, GoalMove, LocalDate, Minor, Transaction } from '@core/types.ts';
 import { useBaseCurrency, useLedger, useTable, useToday } from '@/data/hooks';
 import { patch, put, putAll, remove, restore, rowBase, useDB, type Rows } from '@/data/store';
+import { amountInGoalCurrency } from './conversion';
 
 // ─── progress (pure over store rows, so writes and hooks agree) ─────────────
 
-/** Converts a linked transaction's amount into the goal's currency (the base-currency rate when they differ). */
-function converter(goals: Record<string, Goal>, txns: Record<string, Transaction>) {
+/** Converts a linked transaction's amount into the goal's currency through the profile base. */
+function converter(goals: Record<string, Goal>, txns: Record<string, Transaction>, baseCurrency: Currency) {
   return (goalId: string, txnId: string, amount: Minor): Minor => {
     const g = goals[goalId];
     const t = txns[txnId];
-    if (!g || !t || t.currency === g.currency) return amount;
-    return roundMinor(amount * (t.fx_rate || 1));
+    if (!g || !t) return amount;
+    return amountInGoalCurrency(amount, t.currency, t.fx_rate, g.currency, baseCurrency, t.occurred_at.slice(0, 10) as LocalDate) ?? 0;
   };
 }
 
@@ -41,9 +41,13 @@ function sameCurrencyBalances(goals: Goal[], accounts: Rows['accounts'], balance
   return out;
 }
 
-export function progressOf(rows: Pick<Rows, 'goals' | 'goal_moves' | 'transactions' | 'accounts'>, balances: ReadonlyMap<string, Minor>) {
+export function progressOf(
+  rows: Pick<Rows, 'goals' | 'goal_moves' | 'transactions' | 'accounts'>,
+  balances: ReadonlyMap<string, Minor>,
+  baseCurrency: Currency = 'INR',
+) {
   const goals = Object.values(rows.goals).filter((g) => !g.deleted_at);
-  const moves = effectiveMoves(Object.values(rows.goal_moves), new Map(Object.entries(rows.transactions)), converter(rows.goals, rows.transactions));
+  const moves = effectiveMoves(Object.values(rows.goal_moves), new Map(Object.entries(rows.transactions)), converter(rows.goals, rows.transactions, baseCurrency));
   const capped = sameCurrencyBalances(goals, rows.accounts, balances);
   return { progress: goalProgress(goals, moves, capped), balances: capped, moves };
 }
@@ -67,9 +71,10 @@ export function useGoalsView(): GoalsView {
   const goalMoves = useTable('goal_moves');
   const transactions = useTable('transactions');
   const accounts = useTable('accounts');
+  const baseCurrency = useBaseCurrency();
   const { balances } = useLedger();
   return useMemo(() => {
-    const { progress, balances: capped, moves } = progressOf({ goals, goal_moves: goalMoves, transactions, accounts }, balances);
+    const { progress, balances: capped, moves } = progressOf({ goals, goal_moves: goalMoves, transactions, accounts }, balances, baseCurrency);
     const list = [...progress.values()];
     const byGoal = new Map<string, GoalMove[]>();
     for (const m of moves) byGoal.set(m.goal_id, [...(byGoal.get(m.goal_id) ?? []), m]);
@@ -81,7 +86,7 @@ export function useGoalsView(): GoalsView {
       balances: capped,
       movesOf: (id: string) => byGoal.get(id) ?? [],
     };
-  }, [goals, goalMoves, transactions, accounts, balances]);
+  }, [goals, goalMoves, transactions, accounts, balances, baseCurrency]);
 }
 
 /** What the goals (in the base currency) still plan to set aside in `period`: C's `usePlannedGoals`. */
@@ -115,8 +120,8 @@ export function blankGoal(currency: string, count: number): GoalFields {
 /** Account balances come from the ledger (derived in React); screens pass `useLedger().balances`. */
 type Balances = ReadonlyMap<string, Minor>;
 
-function savedAfter(rows: Rows, goalId: string, balances: Balances): GoalProgress | undefined {
-  return progressOf(rows, balances).progress.get(goalId);
+function savedAfter(rows: Rows, goalId: string, balances: Balances, baseCurrency: Currency = 'INR'): GoalProgress | undefined {
+  return progressOf(rows, balances, baseCurrency).progress.get(goalId);
 }
 
 /** Create or edit a goal. Returns the row and Undo. */
@@ -130,7 +135,7 @@ export function saveGoal(fields: GoalFields, balances: Balances, opts: { id?: st
     : { ...rowBase(), ...fields, completed_at: null, celebrated_at: null, archived: false, position, created_at: nowIso };
   // Completion follows the target (a lowered target can complete it; a raised one reopens it).
   const rows = { ...state.rows, goals: { ...state.rows.goals, [draft.id]: draft } };
-  const p = savedAfter(rows, draft.id, balances);
+  const p = savedAfter(rows, draft.id, balances, state.profile?.base_currency ?? 'INR');
   const goal = { ...draft, ...completionPatch(draft, p?.saved ?? draft.starting_amount, nowIso) };
   put('goals', goal);
   return { goal, undo: () => (before ? put('goals', before) : remove('goals', goal.id)) };
@@ -148,8 +153,9 @@ export interface MoveResult {
 /** Why a contribution can't be made, or null. `amount` is signed (negative takes money out). */
 export function moveProblem(goalId: string, amount: Minor, balances: Balances, money: (v: Minor) => string): string | null {
   if (!Number.isInteger(amount) || amount === 0) return 'Enter an amount above zero.';
-  const rows = useDB.getState().rows;
-  const { progress, balances: capped } = progressOf(rows, balances);
+  const state = useDB.getState();
+  const rows = state.rows;
+  const { progress, balances: capped } = progressOf(rows, balances, state.profile?.base_currency ?? 'INR');
   const p = progress.get(goalId);
   if (!p) return 'This goal is gone.';
   if (amount < 0 && -amount > Math.max(0, p.recorded)) return `There's only ${money(Math.max(0, p.recorded))} in this goal.`;
@@ -170,10 +176,11 @@ export function addMove(goalId: string, amount: Minor, balances: Balances, opts:
   const state = useDB.getState();
   const nowIso = (opts.now ?? new Date()).toISOString();
   const goalBefore = state.rows.goals[goalId];
-  const before = savedAfter(state.rows, goalId, balances);
+  const baseCurrency = state.profile?.base_currency ?? 'INR';
+  const before = savedAfter(state.rows, goalId, balances, baseCurrency);
   const move: GoalMove = { ...rowBase(), goal_id: goalId, amount, occurred_at: opts.occurredAt ?? nowIso, transaction_id: opts.transactionId ?? null, note: opts.note?.trim() || null, created_at: nowIso };
   const rows = { ...state.rows, goal_moves: { ...state.rows.goal_moves, [move.id]: move } };
-  const after = savedAfter(rows, goalId, balances);
+  const after = savedAfter(rows, goalId, balances, baseCurrency);
   const changes = completionPatch(goalBefore, after?.saved ?? 0, nowIso);
   if (Object.keys(changes).length) putAll([['goal_moves', move], ['goals', { ...goalBefore, ...changes }]]);
   else put('goal_moves', move);
@@ -193,7 +200,7 @@ export function deleteMove(move: GoalMove, balances: Balances, now = new Date())
   const state = useDB.getState();
   const goalBefore = state.rows.goals[move.goal_id];
   remove('goal_moves', move.id);
-  const after = savedAfter(useDB.getState().rows, move.goal_id, balances);
+  const after = savedAfter(useDB.getState().rows, move.goal_id, balances, state.profile?.base_currency ?? 'INR');
   const changes = goalBefore ? completionPatch(goalBefore, after?.saved ?? 0, now.toISOString()) : {};
   if (Object.keys(changes).length) patch('goals', move.goal_id, changes);
   return () => {

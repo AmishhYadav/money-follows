@@ -96,6 +96,12 @@ function Shell() {
   useEffect(preloadScreens, []);
   return (
     <>
+      <a
+        href="#main-content"
+        className="sr-only fixed left-4 top-[calc(var(--sat)+8px)] z-[100] rounded-full bg-ink px-4 py-3 text-body font-semibold text-surface focus:not-sr-only focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tint"
+      >
+        Skip to main content
+      </a>
       {desktop ? <Sidebar /> : null}
       <div className={desktop ? 'pl-[260px]' : ''}>
         <RouteStack />

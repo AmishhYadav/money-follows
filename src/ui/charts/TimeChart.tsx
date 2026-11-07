@@ -68,14 +68,6 @@ export function TimeChart({
   const [active, setActive] = useState<number | null>(null);
   const idx = active !== null && active < drawn.length ? active : null;
 
-  if (points.length < 2) {
-    return (
-      <p className="py-2 text-subhead text-ink-2">
-        {points.length === 1 ? '1 day of history so far.' : 'No history yet.'} The chart appears once there are two days.
-      </p>
-    );
-  }
-
   const series = useMemo(() => [{ id: 'v', fill: 'tint' as const, area: true, points: drawn.map((p) => ({ t: day(p.date), y: p.value })) }], [drawn]);
   const xTicks = useMemo(() => {
     const ticks = [0, 0.5, 1].map((f) => drawn[Math.round((drawn.length - 1) * f)]);
@@ -92,6 +84,14 @@ export function TimeChart({
     ),
     [name, money, drawn],
   );
+
+  if (points.length < 2) {
+    return (
+      <p className="py-2 text-subhead text-ink-2">
+        {points.length === 1 ? '1 day of history so far.' : 'No history yet.'} The chart appears once there are two days.
+      </p>
+    );
+  }
 
   const first = drawn[0];
   const last = drawn[drawn.length - 1];

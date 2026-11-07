@@ -310,7 +310,7 @@ interface PageProps {
 function Page({ entry, role, entering, leaving, navigationType, element, report, nodes }: PageProps) {
   const { id } = entry;
   const active = role === 'current';
-  const ctx = useMemo<PageCtx>(() => ({ id, report: (info) => report(id, info) }), [id, report]);
+  const ctx = useMemo<PageCtx>(() => ({ id, active, report: (info) => report(id, info) }), [id, active, report]);
   const routers = useGuardedRouters(active);
   const content = element === undefined ? <RoutedPage location={entry.location} /> : element;
   return (

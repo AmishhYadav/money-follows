@@ -23,7 +23,7 @@ import { toast } from '@/ui/Toast';
 import { haptic } from '@/lib/haptics';
 import { clearOverride, deleteBudget } from './data';
 import { BudgetSheet } from './BudgetSheet';
-import { PeriodButtons, StatusLine, Whole, periodRange, periodTitle, toneOf, useSwipePeriods } from './parts';
+import { PeriodButtons, SpendLabel, StatusLine, Whole, periodRange, periodTitle, toneOf, useSwipePeriods } from './parts';
 import { useBudgetHistory, usePlannedGoals, useReserved } from './select';
 
 export function BudgetScreen() {
@@ -132,7 +132,7 @@ function Hero({ ev, month, categoryId }: { ev: BudgetEval; month: ReturnType<typ
         <Whole value={Math.abs(ev.left)} size="hero" roll kind="neutral" context={over ? 'over budget' : 'left'} />
       </div>
       <p className="mt-0.5 text-subhead text-ink-2">
-        <Whole value={ev.spent} size="inherit" tone={false} /> spent of <Whole value={ev.available} size="inherit" tone={false} />
+        <SpendLabel spent={ev.spent} available={ev.available} showSpent />
       </p>
       <ProgressBar className="mt-4" value={ev.used} pace={month.current && ev.pace && ev.pace.fraction < 1 ? ev.pace.fraction : undefined} tone={toneOf(ev.status, !!cat)} label="Budget used" />
       <StatusLine ev={ev} className="mt-3" />
@@ -213,7 +213,7 @@ function Earlier({ categoryId, period }: { categoryId: string | null; period: Re
             <span className="flex items-center gap-1.5">
               <span>{ev.word}</span>
               <span aria-hidden>·</span>
-              <Whole value={ev.spent} size="inherit" tone={false} /> of <Whole value={ev.available} size="inherit" tone={false} />
+              <SpendLabel spent={ev.spent} available={ev.available} />
             </span>
           }
           accessory={

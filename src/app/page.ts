@@ -13,6 +13,7 @@ export interface BackInfo {
 
 export interface PageCtx {
   id: string;
+  active: boolean;
   report: (info: BackInfo) => void;
 }
 
