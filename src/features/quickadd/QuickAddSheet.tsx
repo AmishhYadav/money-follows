@@ -389,7 +389,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
                 : nudge === 'amount'
                   ? 'Enter an amount'
                   : amount && currency.toUpperCase() !== fmt.currency.toUpperCase()
-                    ? `≈ ${money(convertedAmount)}${fxRate ? ` · 1 ${currency} = ${Number(fxRate.toFixed(4))} ${fmt.currency}${fx.source === 'fallback' ? ' · reference rate' : ''}` : ''}`
+                    ? `≈ ${money(convertedAmount)}${fxRate ? ` · 1 ${currency} = ${Number(fxRate.toFixed(4))} ${fmt.currency}${fx.source === 'fallback' ? ' · reference rate' : ''}${fx.refreshError ? ' · refresh failed' : ''}` : ''}`
                     : ''}
           </p>
         </div>

@@ -185,17 +185,15 @@ export async function refreshFxRates(baseCurrency: Currency = 'INR'): Promise<Fx
       .order('day', { ascending: false })
       .limit(200);
     if (!error && data && data.length > 0) {
-      return {
-        rows: mergeFxRows(
+      const rows = mergeFxRows(
         data.map((r: { day: string; base: string; quote: string; rate: number | string }) => ({
           day: r.day,
           base: r.base,
           quote: r.quote,
           rate: Number(r.rate),
         })),
-        ),
-        refreshed: true,
-      };
+      );
+      if (rows.length) return { rows, refreshed: true };
     }
   } catch {
     // Fall through to frankfurter

@@ -141,7 +141,7 @@ export function TabBar() {
           type="button"
           aria-label={`Sync status: ${syncMessage}. Tap to try again.`}
           onClick={retrySync}
-          className="pointer-events-auto absolute bottom-[calc(100%+8px)] left-1/2 min-h-8 -translate-x-1/2 rounded-full bg-surface px-3.5 py-1 text-caption font-medium text-ink-2 shadow-[0_1px_5px_rgba(20,20,24,0.12)]"
+          className="pointer-events-auto absolute bottom-[calc(100%+8px)] left-1/2 min-h-8 -translate-x-1/2 rounded-full bg-surface px-3.5 py-1 text-caption font-medium text-ink-2 shadow-[0_1px_5px_rgba(20,20,24,0.12)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tint"
         >
           <span aria-live="polite">{syncMessage}</span>
         </button>
