@@ -26,6 +26,7 @@ export function duplicatePrefill(t: Transaction): QuickAddPrefill {
     category_id: t.category_id,
     account_id: t.account_id,
     to_account_id: t.to_account_id,
+    to_amount: t.to_amount,
     mode_id: t.mode_id,
     payee: t.payee,
     note: t.note,

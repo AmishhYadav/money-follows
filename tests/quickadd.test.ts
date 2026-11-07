@@ -100,6 +100,85 @@ describe('saveDraft', () => {
     expect(txn.to_amount).toBe(84100);
   });
 
+  it('preserves existing custom to_amount when editing a transfer without altering accounts or amount', () => {
+    const existingTxn: Transaction = {
+      id: 'tx-transfer-1',
+      user_id: 'u',
+      deleted_at: null,
+      kind: 'transfer',
+      amount: 1000,
+      currency: 'USD',
+      fx_rate: 84.1,
+      amount_base: 84100,
+      account_id: 'usd_acc',
+      to_account_id: 'inr_acc',
+      to_amount: 85000, // Custom bank credit
+      category_id: null,
+      payee_id: null,
+      payee: null,
+      mode_id: null,
+      occurred_at: '2026-11-05T08:00:00.000Z',
+      note: 'Wire transfer',
+      tags: [],
+      status: 'cleared',
+      needs_review: false,
+      source: 'manual',
+      recurring_id: null,
+      goal_id: null,
+      group_id: null,
+      paid_by_person_id: null,
+      my_share: null,
+      exclude_from_budget: false,
+      dedupe_key: null,
+      meta: {},
+    };
+
+    useDB.setState((s) => ({
+      rows: {
+        ...s.rows,
+        accounts: {
+          usd_acc: {
+            id: 'usd_acc', user_id: 'u', name: 'US Bank', type: 'bank', currency: 'USD',
+            opening_balance: 10000, opening_date: '2026-01-01', credit_limit: null, statement_day: null,
+            due_day: null, institution: null, last4: null, color: 'blue', icon: 'bank',
+            default_mode_id: null, include_in_net_worth: true, archived: false, position: 0,
+            note: null, deleted_at: null,
+          },
+          inr_acc: {
+            id: 'inr_acc', user_id: 'u', name: 'HDFC', type: 'bank', currency: 'INR',
+            opening_balance: 500000, opening_date: '2026-01-01', credit_limit: null, statement_day: null,
+            due_day: null, institution: null, last4: null, color: 'blue', icon: 'bank',
+            default_mode_id: null, include_in_net_worth: true, archived: false, position: 1,
+            note: null, deleted_at: null,
+          },
+        },
+        transactions: {
+          ...s.rows.transactions,
+          [existingTxn.id]: existingTxn,
+        },
+      },
+    }));
+
+    const prefilled = draftFromPrefill({ editId: existingTxn.id }, {
+      today: opts.today,
+      timeZone: opts.timeZone,
+      baseCurrency: 'INR',
+      txns: { [existingTxn.id]: existingTxn },
+      defaults: { accountId: 'usd_acc', toAccountId: 'inr_acc', modeId: null },
+    });
+
+    expect(prefilled.to_amount).toBe(85000);
+
+    // Edit only the note
+    const { txn } = saveDraft({ ...prefilled, note: 'Updated wire transfer' }, { ...opts, editId: existingTxn.id });
+    expect(txn.to_amount).toBe(85000);
+    expect(txn.note).toBe('Updated wire transfer');
+
+    // If amount changes, to_amount is recomputed
+    const { txn: txnRecomputed } = saveDraft({ ...prefilled, amount: 2000 }, { ...opts, editId: existingTxn.id });
+    expect(txnRecomputed.to_amount).toBe(168200);
+  });
+
   it('a backdated entry keeps the current clock time on that day', () => {
     const { txn } = saveDraft(draft({ date: '2026-11-03' }), opts);
     expect(txn.occurred_at).toBe('2026-11-03T08:00:00.000Z');

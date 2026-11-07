@@ -13,6 +13,8 @@ export interface QuickAddPrefill {
   category_id?: string | null;
   account_id?: string | null;
   to_account_id?: string | null;
+  /** Minor units arriving in destination account for cross-currency transfers. */
+  to_amount?: number | null;
   mode_id?: string | null;
   payee?: string | null;
   note?: string | null;

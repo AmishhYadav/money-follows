@@ -171,6 +171,12 @@ export function TransactionDetail({ txn, onGone }: { txn: Transaction; onGone: (
           <>
             <Row title="From" detail={txn.account_id ? (accounts[txn.account_id]?.name ?? 'Deleted account') : 'None'} to={txn.account_id && accounts[txn.account_id] ? `/accounts/${txn.account_id}` : undefined} />
             <Row title="To" detail={txn.to_account_id ? (accounts[txn.to_account_id]?.name ?? 'Deleted account') : 'None'} to={txn.to_account_id && accounts[txn.to_account_id] ? `/accounts/${txn.to_account_id}` : undefined} />
+            {txn.to_amount && accounts[txn.to_account_id ?? '']?.currency !== txn.currency ? (
+              <Row
+                title="Received"
+                detail={<Amount value={txn.to_amount} currency={accounts[txn.to_account_id ?? '']?.currency ?? txn.currency} size="inherit" tone={false} kind="neutral" />}
+              />
+            ) : null}
           </>
         ) : (
           <>

@@ -181,6 +181,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
     category_id: categoryId,
     account_id: accountId,
     to_account_id: toAccountId,
+    to_amount: start.to_amount,
     mode_id: modeId,
     payee,
     note,

@@ -21,6 +21,7 @@ export interface Draft {
   category_id: string | null;
   account_id: string | null;
   to_account_id: string | null;
+  to_amount?: number | null;
   mode_id: string | null;
   payee: string;
   note: string;
@@ -72,6 +73,7 @@ export function draftFromPrefill(prefill: QuickAddPrefill | null, env: DraftEnv)
     category_id: kind === 'transfer' ? null : pick(p.category_id, src?.category_id, null),
     account_id: pick(p.account_id, src ? src.account_id : undefined, d.accountId),
     to_account_id: kind === 'transfer' ? pick(p.to_account_id, src?.to_account_id, d.toAccountId) : null,
+    to_amount: kind === 'transfer' ? pick(p.to_amount, src?.to_amount, null) : null,
     mode_id: kind === 'transfer' ? null : pick(p.mode_id, src ? src.mode_id : undefined, d.modeId),
     payee: pick(p.payee ?? undefined, src?.payee ?? undefined, ''),
     note: pick(p.note ?? undefined, src?.note ?? undefined, ''),
@@ -174,10 +176,19 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
   const rate = draft.currency.toUpperCase() === base.toUpperCase() ? 1 : draft.fx_rate!;
   const fromAcc = draft.account_id ? state.rows.accounts[draft.account_id] : undefined;
   const toAcc = draft.to_account_id ? state.rows.accounts[draft.to_account_id] : undefined;
-  let to_amount: number | null = null;
-  if (draft.kind === 'transfer' && fromAcc && toAcc && fromAcc.currency !== toAcc.currency) {
-    const crossRate = lookupFallbackRate(fromAcc.currency, toAcc.currency) ?? 1;
-    to_amount = convert(draft.amount, crossRate, fromAcc.currency, toAcc.currency);
+  let to_amount: number | null = draft.to_amount ?? null;
+  if (draft.kind === 'transfer') {
+    const isSameCurrency = fromAcc && toAcc && fromAcc.currency === toAcc.currency;
+    if (isSameCurrency) {
+      to_amount = null;
+    } else if (fromAcc && toAcc && fromAcc.currency !== toAcc.currency) {
+      if (!to_amount || (before && (before.amount !== draft.amount || before.account_id !== draft.account_id || before.to_account_id !== draft.to_account_id))) {
+        const crossRate = lookupFallbackRate(fromAcc.currency, toAcc.currency) ?? 1;
+        to_amount = convert(draft.amount, crossRate, fromAcc.currency, toAcc.currency);
+      }
+    }
+  } else {
+    to_amount = null;
   }
   const fields = {
     kind: draft.kind,
