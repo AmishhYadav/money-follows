@@ -2,15 +2,19 @@
 // Uses `_shared/core/budget.ts`, `_shared/core/goals.ts`, and `_shared/core/recurrence.ts`.
 
 import {
-  date,
   int,
   text,
   ToolError,
+  uuid,
   type Tool,
 } from '../toolkit.ts';
-import { periodOf } from '../../_shared/core/dates.ts';
-import { formatMoney } from '../../_shared/core/money.ts';
-import { evaluateBudgets, pinsForChange } from '../../_shared/core/budget.ts';
+import { addDays, localDateOf, periodOf } from '../../_shared/core/dates.ts';
+import { linesByTxn } from '../../_shared/core/ledger.ts';
+import {
+  evaluateBudgets,
+  indexSpend,
+  pinsForChange,
+} from '../../_shared/core/budget.ts';
 import { goalPlan, goalProgress } from '../../_shared/core/goals.ts';
 import {
   cadenceLabel,
@@ -18,49 +22,33 @@ import {
   monthlyCost,
   yearlyCost,
 } from '../../_shared/core/recurrence.ts';
-import { norm } from '../../_shared/core/text.ts';
-import type {
-  Budget,
-  BudgetOverride,
-  DayRule,
-  Frequency,
-  Goal,
-  GoalMove,
-  ISODate,
-  Recurring,
-  RecurringKind,
-} from '../../_shared/core/types.ts';
+import { COLORS, type Budget, type BudgetOverride, type ColorName, type Freq, type Goal, type LocalDate, type Recurring, type RecurringKind } from '../../_shared/core/types.ts';
 import {
+  fmtMoney,
+  fold,
   loadUserDataset,
+  optDate,
   readMoneyInput,
   resolveAccount,
   resolveCategory,
   resolveMode,
 } from './shared.ts';
 
-const VALID_FREQS: readonly Frequency[] = [
-  'daily',
-  'weekly',
-  'biweekly',
-  'monthly',
-  'quarterly',
-  'half_yearly',
-  'yearly',
-];
-const VALID_DAY_RULES: readonly DayRule[] = ['same_day', 'last_day', 'last_business_day', 'nth_weekday'];
+const VALID_FREQS: readonly Freq[] = ['daily', 'weekly', 'monthly', 'yearly'];
 const VALID_RECURRING_KINDS: readonly RecurringKind[] = [
-  'expense',
-  'income',
-  'transfer',
-  'subscription',
   'bill',
+  'subscription',
+  'income',
   'emi',
   'sip',
+  'transfer',
 ];
 
 export const planTools: Tool[] = [
   {
     name: 'set_budget',
+    title: 'Set monthly budget',
+    annotations: { destructiveHint: false, idempotentHint: true },
     description:
       'Set or adjust the overall monthly budget (omit `category` or pass `"overall"`) or a category budget (`category` by ID or name). Preserves closed months automatically via `pinsForChange`, or sets a one-month override when `this_period_only: true`.',
     inputSchema: {
@@ -85,7 +73,8 @@ export const planTools: Tool[] = [
         },
         this_period_only: {
           type: 'boolean',
-          description: 'If true, only override the current (or `period_start`) month without changing future standing months.',
+          description:
+            'If true, only override the current (or `period_start`) month without changing future standing months.',
         },
         period_start: {
           type: 'string',
@@ -100,14 +89,15 @@ export const planTools: Tool[] = [
         required: true,
         allowZero: false,
         allowNegative: false,
+        currency: ds.currency,
         label: 'amount',
       })!;
 
-      const catRef = text(a, 'category');
+      const catRef = text(a.category, 'category', { optional: true });
       let categoryId: string | null = null;
       let categoryName = 'Overall';
 
-      if (catRef && norm(catRef) !== 'overall' && norm(catRef) !== 'total' && norm(catRef) !== 'all') {
+      if (catRef && fold(catRef) !== 'overall' && fold(catRef) !== 'total' && fold(catRef) !== 'all') {
         const cat = resolveCategory(ds.categories, catRef, 'expense');
         if (!cat) {
           throw new ToolError(
@@ -119,7 +109,7 @@ export const planTools: Tool[] = [
       }
 
       const monthStartDay = ds.profile.month_start_day || 1;
-      const anchorDate = (date(a, 'period_start') ?? ds.today) as ISODate;
+      const anchorDate = optDate(a.period_start, 'period_start') ?? ds.today;
       const currentPeriod = periodOf(anchorDate, monthStartDay);
       const thisPeriodOnly = a.this_period_only === true;
       const nowIso = new Date().toISOString();
@@ -130,13 +120,12 @@ export const planTools: Tool[] = [
 
       if (!existingBudget) {
         const newBudget: Budget = {
-          id: crypto.randomUUID(),
+          id: uuid(),
           user_id: ctx.userId,
           category_id: categoryId,
-          period: 'monthly',
           amount,
           rollover: a.rollover === true,
-          alert_at: [80, 100],
+          starts_on: currentPeriod.start,
           created_at: nowIso,
           updated_at: nowIso,
           deleted_at: null,
@@ -149,9 +138,11 @@ export const planTools: Tool[] = [
         if (error) throw new Error(`budgets insert: ${error.message}`);
         existingBudget = data as Budget;
       } else if (thisPeriodOnly) {
-        // Write or update an override for `currentPeriod.start` without altering `budgets.amount`
         const existingOv = overridesPool.find(
-          (o) => !o.deleted_at && o.budget_id === existingBudget!.id && o.period_start === currentPeriod.start,
+          (o) =>
+            !o.deleted_at &&
+            o.budget_id === existingBudget!.id &&
+            o.period_start === currentPeriod.start,
         );
         if (existingOv) {
           const { data, error } = await ctx.admin
@@ -166,7 +157,7 @@ export const planTools: Tool[] = [
           if (idx >= 0) overridesPool[idx] = data as BudgetOverride;
         } else {
           const newOv: BudgetOverride = {
-            id: crypto.randomUUID(),
+            id: uuid(),
             user_id: ctx.userId,
             budget_id: existingBudget.id,
             period_start: currentPeriod.start,
@@ -185,12 +176,18 @@ export const planTools: Tool[] = [
         }
       } else {
         // Standing change: pin closed past periods first so closed months never rewrite
-        const pins = pinsForChange(existingBudget, overridesPool, currentPeriod, monthStartDay);
+        const pins = pinsForChange({
+          budget: existingBudget,
+          overrides: overridesPool,
+          newAmount: amount,
+          current: currentPeriod,
+          startDay: monthStartDay,
+        });
         if (pins.length > 0) {
-          const pinRows = pins.map((p) => ({
-            id: crypto.randomUUID(),
+          const pinRows: BudgetOverride[] = pins.map((p) => ({
+            id: uuid(),
             user_id: ctx.userId,
-            budget_id: p.budget_id,
+            budget_id: existingBudget!.id,
             period_start: p.period_start,
             amount: p.amount,
             created_at: nowIso,
@@ -227,25 +224,36 @@ export const planTools: Tool[] = [
         ...ds.budgets.filter((b) => b.id !== existingBudget!.id),
         existingBudget,
       ];
-      const linesByTx = new Map<string, typeof ds.lines>();
-      for (const l of ds.lines) {
-        if (l.deleted_at) continue;
-        const arr = linesByTx.get(l.transaction_id);
-        if (arr) arr.push(l);
-        else linesByTx.set(l.transaction_id, [l]);
+      const linesMap = linesByTxn(ds.lines);
+      const expenseCatIds = new Set(
+        ds.categories.filter((c) => !c.deleted_at && c.kind === 'expense').map((c) => c.id),
+      );
+      const dateMap = new Map<string, LocalDate>();
+      for (const t of ds.transactions) {
+        if (!t.deleted_at) dateMap.set(t.id, localDateOf(t.occurred_at, ds.timeZone));
       }
+      const spendIdx = indexSpend(
+        ds.transactions,
+        dateMap,
+        linesMap,
+        (id) => !!id && expenseCatIds.has(id),
+        monthStartDay,
+      );
 
-      const evals = evaluateBudgets({
-        period: currentPeriod,
-        today: ds.today,
+      const evalSet = evaluateBudgets({
         budgets: budgetsList,
         overrides: overridesPool,
         categories: ds.categories,
-        transactions: ds.transactions,
-        linesByTx,
+        index: spendIdx,
+        period: currentPeriod,
+        today: ds.today,
+        startDay: monthStartDay,
       });
 
-      const currentEval = evals.find((e) => e.budget.id === existingBudget!.id) ?? null;
+      const currentEval =
+        categoryId === null
+          ? evalSet.overall
+          : (evalSet.categories.find((e) => e.budget.id === existingBudget!.id) ?? null);
 
       return {
         currency: ds.currency,
@@ -257,9 +265,9 @@ export const planTools: Tool[] = [
         evaluation: currentEval
           ? {
               ...currentEval,
-              available_formatted: formatMoney(currentEval.available, ds.currency),
-              spent_formatted: formatMoney(currentEval.spent, ds.currency),
-              left_formatted: formatMoney(currentEval.left, ds.currency),
+              available_formatted: fmtMoney(currentEval.available, ds.currency),
+              spent_formatted: fmtMoney(currentEval.spent, ds.currency),
+              left_formatted: fmtMoney(currentEval.left, ds.currency),
             }
           : null,
       };
@@ -268,6 +276,8 @@ export const planTools: Tool[] = [
 
   {
     name: 'create_goal',
+    title: 'Create savings goal',
+    annotations: { destructiveHint: false },
     description:
       'Create a savings goal (e.g. "Emergency Fund", "Japan Trip") with a target amount and optional deadline or initial deposit, returning the required weekly/monthly savings pace from `_shared/core/goals.ts`.',
     inputSchema: {
@@ -304,11 +314,12 @@ export const planTools: Tool[] = [
         },
         emoji: {
           type: 'string',
-          description: 'Optional emoji or icon name (default "target").',
+          description: 'Optional emoji or icon name.',
         },
         color: {
           type: 'string',
-          description: 'Optional hex color (default "#2563EB").',
+          enum: [...COLORS],
+          description: 'Optional color name (default "blue").',
         },
         note: {
           type: 'string',
@@ -319,40 +330,52 @@ export const planTools: Tool[] = [
     },
     run: async (a, ctx) => {
       const ds = await loadUserDataset(ctx);
-      const name = text(a, 'name', { required: true, max: 80 })!;
+      const name = text(a.name, 'name', { max: 80 })!;
       const targetAmount = readMoneyInput(a, 'target', 'target_minor', {
         required: true,
         allowZero: false,
         allowNegative: false,
+        currency: ds.currency,
         label: 'target',
       })!;
-      const startingAmount = readMoneyInput(a, 'starting_amount', 'starting_amount_minor', {
-        required: false,
-        allowZero: true,
-        allowNegative: false,
-        label: 'starting_amount',
-      });
-      const targetDate = (date(a, 'target_date') ?? null) as ISODate | null;
-      const accRef = text(a, 'account');
+      const startingAmount =
+        readMoneyInput(a, 'starting_amount', 'starting_amount_minor', {
+          required: false,
+          allowZero: true,
+          allowNegative: false,
+          currency: ds.currency,
+          label: 'starting_amount',
+        }) ?? 0;
+
+      const targetDate = optDate(a.target_date, 'target_date');
+      const accRef = text(a.account, 'account', { optional: true });
       const account = accRef ? resolveAccount(ds.accounts, accRef) : null;
-      const emoji = text(a, 'emoji', { max: 40 }) ?? 'target';
-      const color = text(a, 'color', { max: 20 }) ?? '#2563EB';
-      const note = text(a, 'note', { max: 500 }) ?? '';
+      const emoji = text(a.emoji, 'emoji', { max: 40, optional: true });
+      const rawColor = text(a.color, 'color', { max: 20, optional: true });
+      const color: ColorName =
+        rawColor && (COLORS as readonly string[]).includes(rawColor)
+          ? (rawColor as ColorName)
+          : 'blue';
+      const note = text(a.note, 'note', { max: 500, optional: true });
 
       const nowIso = new Date().toISOString();
-      const goalId = crypto.randomUUID();
+      const reachedAtStart = startingAmount >= targetAmount;
       const goalRow: Goal = {
-        id: goalId,
+        id: uuid(),
         user_id: ctx.userId,
         name,
-        target_amount: targetAmount,
+        emoji,
+        color,
+        target: targetAmount,
+        currency: account?.currency || ds.currency,
         target_date: targetDate,
         account_id: account?.id ?? null,
-        color,
-        emoji,
-        note,
+        starting_amount: startingAmount,
+        completed_at: reachedAtStart ? nowIso : null,
+        celebrated_at: reachedAtStart ? nowIso : null,
         archived: false,
-        sort_order: ds.goals.length + 1,
+        position: ds.goals.length + 1,
+        note,
         created_at: nowIso,
         updated_at: nowIso,
         deleted_at: null,
@@ -366,46 +389,30 @@ export const planTools: Tool[] = [
       if (error) throw new Error(`goals insert: ${error.message}`);
       const createdGoal = data as Goal;
 
-      const moves: GoalMove[] = [...ds.goalMoves];
-      if (startingAmount && startingAmount > 0) {
-        const moveRow: GoalMove = {
-          id: crypto.randomUUID(),
-          user_id: ctx.userId,
-          goal_id: createdGoal.id,
-          transaction_id: null,
-          kind: 'deposit',
-          amount: startingAmount,
-          date: ds.today,
-          note: 'Initial balance',
-          created_at: nowIso,
-          updated_at: nowIso,
-          deleted_at: null,
-        };
-        const { data: moveData, error: moveErr } = await ctx.admin
-          .from('goal_moves')
-          .insert(moveRow)
-          .select('*')
-          .single();
-        if (moveErr) throw new Error(`goal_moves insert: ${moveErr.message}`);
-        moves.push(moveData as GoalMove);
-      }
-
-      const progress = goalProgress(createdGoal, moves);
-      const plan = goalPlan(createdGoal, moves, ds.today);
+      const progMap = goalProgress([createdGoal], ds.goalMoves);
+      const progress = progMap.get(createdGoal.id)!;
+      const plan = goalPlan({
+        target: createdGoal.target,
+        saved: progress.saved,
+        targetDate: createdGoal.target_date,
+        today: ds.today,
+        start: ds.today,
+        startSaved: createdGoal.starting_amount,
+      });
 
       return {
-        currency: ds.currency,
+        currency: createdGoal.currency,
         goal: createdGoal,
         progress: {
           ...progress,
-          saved_formatted: formatMoney(progress.saved, ds.currency),
-          remaining_formatted: formatMoney(progress.remaining, ds.currency),
-          target_formatted: formatMoney(createdGoal.target_amount, ds.currency),
+          saved_formatted: fmtMoney(progress.saved, createdGoal.currency),
+          left_formatted: fmtMoney(progress.left, createdGoal.currency),
+          target_formatted: fmtMoney(createdGoal.target, createdGoal.currency),
         },
         plan: {
           ...plan,
-          per_week_formatted: plan.perWeek !== null ? formatMoney(plan.perWeek, ds.currency) : null,
-          per_month_formatted: plan.perMonth !== null ? formatMoney(plan.perMonth, ds.currency) : null,
+          per_week_formatted: fmtMoney(plan.perWeek, createdGoal.currency),
+          per_month_formatted: fmtMoney(plan.perMonth, createdGoal.currency),
         },
       };
     },
@@ -413,6 +420,8 @@ export const planTools: Tool[] = [
 
   {
     name: 'add_recurring',
+    title: 'Add recurring bill or subscription',
+    annotations: { destructiveHint: false },
     description:
       'Add a recurring bill, subscription, income, EMI, SIP, or transfer. Uses `_shared/core/recurrence.ts` (`firstDueFrom`, `cadenceLabel`, `monthlyCost`, `yearlyCost`) to compute exact due dates and annualized cost.',
     inputSchema: {
@@ -421,12 +430,13 @@ export const planTools: Tool[] = [
       properties: {
         name: {
           type: 'string',
-          description: 'Recurring bill or subscription name (1..120 chars, e.g. "Netflix", "House Rent").',
+          description:
+            'Recurring bill or subscription name (1..120 chars, e.g. "Netflix", "House Rent").',
         },
         kind: {
           type: 'string',
-          enum: ['expense', 'income', 'transfer', 'subscription', 'bill', 'emi', 'sip'],
-          description: 'Recurring kind (default "subscription").',
+          enum: ['bill', 'subscription', 'income', 'emi', 'sip', 'transfer', 'expense'],
+          description: 'Recurring kind (default "subscription"; "expense" maps to "bill").',
         },
         amount: {
           type: ['number', 'string'],
@@ -438,7 +448,7 @@ export const planTools: Tool[] = [
         },
         freq: {
           type: 'string',
-          enum: ['daily', 'weekly', 'biweekly', 'monthly', 'quarterly', 'half_yearly', 'yearly'],
+          enum: ['daily', 'weekly', 'monthly', 'yearly'],
           description: 'Recurrence frequency (default "monthly").',
         },
         interval: {
@@ -451,8 +461,9 @@ export const planTools: Tool[] = [
         },
         day_rule: {
           type: 'string',
-          enum: ['same_day', 'last_day', 'last_business_day', 'nth_weekday'],
-          description: 'Day-of-month rule for monthly/quarterly/yearly recurrences (default "same_day").',
+          enum: ['same', 'last', 'same_day', 'last_day'],
+          description:
+            'Day-of-month rule for monthly/yearly recurrences ("same" or "last", default "same").',
         },
         category: {
           type: 'string',
@@ -495,8 +506,10 @@ export const planTools: Tool[] = [
     },
     run: async (a, ctx) => {
       const ds = await loadUserDataset(ctx);
-      const name = text(a, 'name', { required: true, max: 120 })!;
-      const kind = (text(a, 'kind') ?? 'subscription') as RecurringKind;
+      const name = text(a.name, 'name', { max: 120 })!;
+      const rawKind = text(a.kind, 'kind', { optional: true }) ?? 'subscription';
+      const kind: RecurringKind =
+        rawKind === 'expense' ? 'bill' : (rawKind as RecurringKind);
       if (!VALID_RECURRING_KINDS.includes(kind)) {
         throw new ToolError(`kind must be one of: ${VALID_RECURRING_KINDS.join(', ')}.`);
       }
@@ -505,25 +518,25 @@ export const planTools: Tool[] = [
         required: true,
         allowZero: false,
         allowNegative: false,
+        currency: ds.currency,
         label: 'amount',
       })!;
 
-      const freq = (text(a, 'freq') ?? 'monthly') as Frequency;
+      const freq = (text(a.freq, 'freq', { optional: true }) ?? 'monthly') as Freq;
       if (!VALID_FREQS.includes(freq)) {
         throw new ToolError(`freq must be one of: ${VALID_FREQS.join(', ')}.`);
       }
 
-      const interval = int(a, 'interval', { min: 1, max: 60 }) ?? 1;
-      const anchorDate = (date(a, 'anchor_date') ?? ds.today) as ISODate;
-      const dayRule = (text(a, 'day_rule') ?? 'same_day') as DayRule;
-      if (!VALID_DAY_RULES.includes(dayRule)) {
-        throw new ToolError(`day_rule must be one of: ${VALID_DAY_RULES.join(', ')}.`);
-      }
+      const interval = int(a.interval, 'interval', { min: 1, max: 60, fallback: 1 });
+      const anchorDate = optDate(a.anchor_date, 'anchor_date') ?? ds.today;
+      const rawDayRule = text(a.day_rule, 'day_rule', { optional: true }) ?? 'same';
+      const dayRule: 'same' | 'last' =
+        rawDayRule === 'last' || rawDayRule === 'last_day' ? 'last' : 'same';
 
       const account = resolveAccount(
         ds.accounts,
-        text(a, 'account'),
-        ds.profile.default_account_id,
+        text(a.account, 'account', { optional: true }),
+        ds.profile.settings?.default_account_id ?? null,
       );
       if (!account) {
         throw new ToolError('No account available for recurring rule.');
@@ -531,40 +544,45 @@ export const planTools: Tool[] = [
 
       let toAccountId: string | null = null;
       if (kind === 'transfer') {
-        const toAccRef = text(a, 'to_account');
+        const toAccRef = text(a.to_account, 'to_account', { optional: true });
         if (!toAccRef) throw new ToolError('to_account is required when kind is "transfer".');
         const toAcc = resolveAccount(ds.accounts, toAccRef);
         if (!toAcc) throw new ToolError(`to_account "${toAccRef}" not found.`);
         toAccountId = toAcc.id;
       }
 
-      const catRef = text(a, 'category');
+      const catRef = text(a.category, 'category', { optional: true });
       const preferredCatKind = kind === 'income' ? 'income' : 'expense';
       const category = catRef ? resolveCategory(ds.categories, catRef, preferredCatKind) : null;
       if (catRef && !category) {
         throw new ToolError(`Category "${catRef}" not found.`);
       }
 
-      const mode = resolveMode(ds.modes, text(a, 'mode'), ds.profile.default_mode_id);
-      const remindDays = int(a, 'remind_days', { min: 0, max: 30 }) ?? 2;
-      const trialEndsOn = (date(a, 'trial_ends_on') ?? null) as ISODate | null;
-      const endsOn = (date(a, 'ends_on') ?? null) as ISODate | null;
-      const note = text(a, 'note', { max: 500 }) ?? '';
-
-      const nextDate = firstDueFrom(
-        {
-          freq,
-          interval,
-          anchor_date: anchorDate,
-          day_rule: dayRule,
-          ends_on: endsOn,
-        },
-        ds.today,
+      const mode = resolveMode(
+        ds.modes,
+        text(a.mode, 'mode', { optional: true }),
+        ds.profile.settings?.default_mode_id ?? null,
       );
+      const remindDays = int(a.remind_days, 'remind_days', { min: 0, max: 30, fallback: 2 });
+      const trialEndsOn = optDate(a.trial_ends_on, 'trial_ends_on');
+      const endsOn = optDate(a.ends_on, 'ends_on');
+      const note = text(a.note, 'note', { max: 500, optional: true });
+
+      const nextDue =
+        firstDueFrom(
+          {
+            freq,
+            interval,
+            anchor_date: anchorDate,
+            day_rule: dayRule,
+            ends_on: endsOn,
+          },
+          ds.today,
+        ) ?? (endsOn ? addDays(endsOn, 1) : anchorDate);
 
       const nowIso = new Date().toISOString();
       const row: Recurring = {
-        id: crypto.randomUUID(),
+        id: uuid(),
         user_id: ctx.userId,
         kind,
         name,
@@ -573,24 +591,21 @@ export const planTools: Tool[] = [
         account_id: account.id,
         to_account_id: toAccountId,
         category_id: category?.id ?? null,
+        payee_id: null,
         mode_id: mode?.id ?? null,
-        payee: name,
-        note,
-        tags: [],
         freq,
         interval,
-        day_rule: dayRule,
         anchor_date: anchorDate,
-        next_date: nextDate,
+        day_rule: dayRule,
+        next_due: nextDue,
         ends_on: endsOn,
-        total_occurrences: null,
-        posted_count: 0,
         auto_post: a.auto_post === true,
         remind_days: remindDays,
         trial_ends_on: trialEndsOn,
-        price_history: [{ date: anchorDate, amount }],
-        paused: false,
+        status: 'active',
         loan_id: null,
+        price_history: [{ on: anchorDate, amount }],
+        note,
         created_at: nowIso,
         updated_at: nowIso,
         deleted_at: null,
@@ -608,14 +623,14 @@ export const planTools: Tool[] = [
       const yearly = yearlyCost(created);
 
       return {
-        currency: ds.currency,
+        currency: created.currency,
         recurring: created,
         cadence_label: cadenceLabel(created),
-        next_due_date: created.next_date,
+        next_due: created.next_due,
         monthly_equivalent: monthly,
-        monthly_equivalent_formatted: formatMoney(monthly, ds.currency),
+        monthly_equivalent_formatted: fmtMoney(monthly, created.currency),
         yearly_equivalent: yearly,
-        yearly_equivalent_formatted: formatMoney(yearly, ds.currency),
+        yearly_equivalent_formatted: fmtMoney(yearly, created.currency),
       };
     },
   },

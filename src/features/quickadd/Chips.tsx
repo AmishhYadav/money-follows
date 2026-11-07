@@ -6,6 +6,7 @@ import { CalendarBlank, CaretDown, Check } from '@phosphor-icons/react';
 import { addDays } from '@core/dates.ts';
 import { fmtRelativeDay } from '@core/format.ts';
 import { useAccounts, useModes } from '@/data/hooks';
+import { COMMON_CURRENCIES } from '@/features/settings/fx';
 import { haptic } from '@/lib/haptics';
 import { AccountPicker } from '@/features/accounts/AccountPicker';
 import { ActionSheet } from '@/ui/Sheet';
@@ -92,6 +93,29 @@ export function ModeChip({ value, onChange }: { value: string | null; onChange: 
         onClose={() => setOpen(false)}
         title="Paid with"
         actions={modes.map((m) => ({ label: m.name, icon: <Glyph name={m.icon} size={20} weight="bold" />, onSelect: () => onChange(m.id) }))}
+      />
+    </>
+  );
+}
+
+/** Currency for this transaction; the profile's base currency remains unchanged. */
+export function CurrencyChip({ value, onChange }: { value: string; onChange: (currency: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const meta = COMMON_CURRENCIES.find((c) => c.code === value);
+  return (
+    <>
+      <Chip onClick={() => setOpen(true)} label={`Currency: ${meta?.name ?? value}`}>
+        <span className="num">{value}</span>
+      </Chip>
+      <ActionSheet
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Currency"
+        actions={COMMON_CURRENCIES.map((c) => ({
+          label: `${c.code} · ${c.name}`,
+          icon: c.code === value ? <Check size={17} weight="bold" className="text-tint" aria-hidden /> : <span className="w-[17px] text-footnote text-ink-3">{c.symbol}</span>,
+          onSelect: () => onChange(c.code),
+        }))}
       />
     </>
   );

@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { convertToBase } from '@core/money';
-import type { Currency, LocalDate, Minor } from '@core/types';
-import { useProfile } from '@/data/hooks';
-import { useDataStore } from '@/data/store';
-import { hasSupabase, supabase } from '@/data/supabase';
+import { convert } from '@core/money.ts';
+import type { Currency, LocalDate, Minor } from '@core/types.ts';
+import { useBaseCurrency, useTable } from '@/data/hooks';
+import { supabase } from '@/data/supabase';
 
 export interface CurrencyMeta {
   code: Currency;
@@ -117,7 +116,7 @@ export function lookupFallbackRate(from: Currency, to: Currency): number | null 
 
 /** Convert minor units from `from` currency into `to` currency at `rate` (integer minor units out). */
 export function convertCurrencyMinor(amount: Minor, from: Currency, to: Currency, rate: number): Minor {
-  return convertToBase(amount, from, to, rate);
+  return convert(amount, rate, from, to);
 }
 
 const FX_CACHE_KEY = 'mf:fx-cache';
@@ -174,26 +173,24 @@ export function mergeFxRows(incoming: FxRow[]): FxRow[] {
  * empty or offline.
  */
 export async function refreshFxRates(baseCurrency: Currency = 'INR'): Promise<FxRow[]> {
-  if (hasSupabase) {
-    try {
-      const { data, error } = await supabase
-        .from('fx_rates')
-        .select('day, base, quote, rate')
-        .order('day', { ascending: false })
-        .limit(200);
-      if (!error && data && data.length > 0) {
-        return mergeFxRows(
-          data.map((r: { day: string; base: string; quote: string; rate: number | string }) => ({
-            day: r.day,
-            base: r.base,
-            quote: r.quote,
-            rate: Number(r.rate),
-          })),
-        );
-      }
-    } catch {
-      // Fall through to frankfurter
+  try {
+    const { data, error } = await supabase
+      .from('fx_rates')
+      .select('day, base, quote, rate')
+      .order('day', { ascending: false })
+      .limit(200);
+    if (!error && data && data.length > 0) {
+      return mergeFxRows(
+        data.map((r: { day: string; base: string; quote: string; rate: number | string }) => ({
+          day: r.day,
+          base: r.base,
+          quote: r.quote,
+          rate: Number(r.rate),
+        })),
+      );
     }
+  } catch {
+    // Fall through to frankfurter
   }
 
   try {
@@ -232,9 +229,9 @@ export interface UseFxRateResult {
  * Currency settings.
  */
 export function useFxRate(from: Currency, date?: LocalDate, to?: Currency): UseFxRateResult {
-  const profile = useProfile();
-  const txns = useDataStore((s) => s.transactions);
-  const target = (to ?? profile.base_currency ?? 'INR').toUpperCase();
+  const baseCurrency = useBaseCurrency();
+  const txnsMap = useTable('transactions');
+  const target = (to ?? baseCurrency ?? 'INR').toUpperCase();
   const sourceCurrency = (from || target).toUpperCase();
 
   const [rows, setRows] = useState<FxRow[]>(() => memoryRows);
@@ -272,8 +269,8 @@ export function useFxRate(from: Currency, date?: LocalDate, to?: Currency): UseF
       return { rate: fromTable.rate, day: fromTable.day, source: 'table' };
     }
     // Check recent transactions in the same currency when conversions go to base_currency.
-    if (target === (profile.base_currency ?? 'INR').toUpperCase()) {
-      const recent = txns
+    if (target === (baseCurrency ?? 'INR').toUpperCase()) {
+      const recent = Object.values(txnsMap)
         .filter((t) => !t.deleted_at && t.currency.toUpperCase() === sourceCurrency && t.fx_rate > 0)
         .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at))[0];
       if (recent) {
@@ -286,7 +283,7 @@ export function useFxRate(from: Currency, date?: LocalDate, to?: Currency): UseF
     }
     const fallback = lookupFallbackRate(sourceCurrency, target);
     return { rate: fallback, day: null, source: 'fallback' };
-  }, [sourceCurrency, target, date, rows, txns, profile.base_currency]);
+  }, [sourceCurrency, target, date, rows, txnsMap, baseCurrency]);
 
   return {
     ...resolved,

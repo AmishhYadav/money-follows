@@ -35,6 +35,8 @@ const DEFAULT_CONFIG: LockConfig = {
   lockedUntil: 0,
 };
 
+let memoryConfig: LockConfig = { ...DEFAULT_CONFIG };
+
 function bytesToHex(bytes: Uint8Array): string {
   let out = '';
   for (let i = 0; i < bytes.length; i++) {
@@ -111,11 +113,11 @@ export async function verifyPasscode(
  * Exponential backoff after repeated wrong tries:
  * - First 4 wrong tries: 0ms
  * - 5th wrong try: 30s
- * - 6th: 60s, 7th: 120s, 8th+: 300s (5 minutes max, never permanent).
+ * - 6th: 60s, 7th: 120s, 8th: 240s, 9th+: 300s (5 minutes max, never permanent).
  */
 export function lockoutDelayMs(failedAttempts: number): number {
   if (failedAttempts < 5) return 0;
-  const step = Math.min(failedAttempts - 5, 3);
+  const step = Math.min(failedAttempts - 5, 4);
   return Math.min(300_000, 30_000 * 2 ** step);
 }
 
@@ -126,34 +128,43 @@ export function shouldRelock(hiddenAtMs: number | null, nowMs: number, relockMin
   return nowMs - hiddenAtMs >= thresholdMs;
 }
 
+function normalizeConfig(parsed: Partial<LockConfig>): LockConfig {
+  const relock = RELOCK_OPTIONS.includes(parsed.relockMinutes as RelockMinutes)
+    ? (parsed.relockMinutes as RelockMinutes)
+    : DEFAULT_CONFIG.relockMinutes;
+  return {
+    enabled: Boolean(parsed.enabled && parsed.hash && parsed.salt),
+    hash: typeof parsed.hash === 'string' ? parsed.hash : null,
+    salt: typeof parsed.salt === 'string' ? parsed.salt : null,
+    iterations: typeof parsed.iterations === 'number' && parsed.iterations > 0 ? parsed.iterations : PBKDF2_ITERATIONS,
+    relockMinutes: relock,
+    webauthnId: typeof parsed.webauthnId === 'string' ? parsed.webauthnId : null,
+    coverEnabled: parsed.coverEnabled !== false,
+    failedAttempts: typeof parsed.failedAttempts === 'number' ? Math.max(0, parsed.failedAttempts) : 0,
+    lockedUntil: typeof parsed.lockedUntil === 'number' ? Math.max(0, parsed.lockedUntil) : 0,
+  };
+}
+
 function readStoredConfig(): LockConfig {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LOCK_STORAGE_KEY) : null;
-    if (!raw) return { ...DEFAULT_CONFIG };
-    const parsed = JSON.parse(raw) as Partial<LockConfig>;
-    const relock = RELOCK_OPTIONS.includes(parsed.relockMinutes as RelockMinutes)
-      ? (parsed.relockMinutes as RelockMinutes)
-      : DEFAULT_CONFIG.relockMinutes;
-    return {
-      enabled: Boolean(parsed.enabled && parsed.hash && parsed.salt),
-      hash: typeof parsed.hash === 'string' ? parsed.hash : null,
-      salt: typeof parsed.salt === 'string' ? parsed.salt : null,
-      iterations: typeof parsed.iterations === 'number' && parsed.iterations > 0 ? parsed.iterations : PBKDF2_ITERATIONS,
-      relockMinutes: relock,
-      webauthnId: typeof parsed.webauthnId === 'string' ? parsed.webauthnId : null,
-      coverEnabled: parsed.coverEnabled !== false,
-      failedAttempts: typeof parsed.failedAttempts === 'number' ? Math.max(0, parsed.failedAttempts) : 0,
-      lockedUntil: typeof parsed.lockedUntil === 'number' ? Math.max(0, parsed.lockedUntil) : 0,
-    };
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(LOCK_STORAGE_KEY);
+      if (!raw) return { ...memoryConfig };
+      const parsed = JSON.parse(raw) as Partial<LockConfig>;
+      memoryConfig = normalizeConfig(parsed);
+      return { ...memoryConfig };
+    }
   } catch {
-    return { ...DEFAULT_CONFIG };
+    // Fall back to in-memory config
   }
+  return { ...memoryConfig };
 }
 
 function writeStoredConfig(cfg: LockConfig): void {
+  memoryConfig = normalizeConfig(cfg);
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(LOCK_STORAGE_KEY, JSON.stringify(cfg));
+      localStorage.setItem(LOCK_STORAGE_KEY, JSON.stringify(memoryConfig));
     }
   } catch {
     // Private browsing or quota full
@@ -274,6 +285,7 @@ export function setCoverEnabled(coverEnabled: boolean): void {
 }
 
 export function clearLockState(): void {
+  memoryConfig = { ...DEFAULT_CONFIG };
   try {
     if (typeof localStorage !== 'undefined') localStorage.removeItem(LOCK_STORAGE_KEY);
   } catch {}

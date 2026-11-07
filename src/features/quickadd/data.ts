@@ -41,6 +41,7 @@ export interface DraftEnv {
   today: string;
   timeZone: string;
   baseCurrency: string;
+  travelCurrency?: string | null;
   /** `rows.transactions`, to find the transaction being edited or duplicated. */
   txns: Record<string, Transaction>;
   /** The remembered account and mode, already resolved against the live accounts. */
@@ -66,7 +67,7 @@ export function draftFromPrefill(prefill: QuickAddPrefill | null, env: DraftEnv)
   return {
     kind,
     amount: pick(p.amount, src?.amount, 0),
-    currency: pick(p.currency, src?.currency, env.baseCurrency),
+    currency: pick(p.currency, src?.currency, env.travelCurrency ?? env.baseCurrency),
     fx_rate: editing && src && src.currency !== env.baseCurrency ? src.fx_rate : undefined,
     category_id: kind === 'transfer' ? null : pick(p.category_id, src?.category_id, null),
     account_id: pick(p.account_id, src ? src.account_id : undefined, d.accountId),

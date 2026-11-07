@@ -1,8 +1,8 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { Backspace, Fingerprint, Lock, WarningCircle } from '@phosphor-icons/react';
 import { signOut } from '@/data/auth';
 import { haptic } from '@/lib/haptics';
 import { Button } from '@/ui/Button';
-import { BrandMark, Icon } from '@/ui/icons';
 import { Cover } from './Cover';
 import { attemptPasscode, clearLockState, useLockStore } from './passcode';
 import { verifyBiometric } from './webauthn';
@@ -84,7 +84,7 @@ export function LockGate({ children }: { children?: ReactNode }) {
         setPin('');
         setError(null);
       } else {
-        haptic('error');
+        haptic('warning');
         setPin('');
         if (res.lockedUntil > Date.now()) {
           const secs = Math.ceil((res.lockedUntil - Date.now()) / 1000);
@@ -100,20 +100,16 @@ export function LockGate({ children }: { children?: ReactNode }) {
   const onDigit = useCallback(
     (d: string) => {
       if (busy || lockedUntil > Date.now()) return;
-      haptic('selection');
+      haptic('tick');
       setError(null);
-      setPin((prev) => {
-        if (prev.length >= 6) return prev;
-        const next = prev + d;
-        return next;
-      });
+      setPin((prev) => (prev.length >= 6 ? prev : prev + d));
     },
     [busy, lockedUntil],
   );
 
   const onBackspace = useCallback(() => {
     if (busy) return;
-    haptic('light');
+    haptic('tick');
     setError(null);
     setPin((prev) => prev.slice(0, -1));
   }, [busy]);
@@ -151,31 +147,15 @@ export function LockGate({ children }: { children?: ReactNode }) {
   return (
     <main
       aria-label="Unlock Money Follows"
-      style={{
-        minHeight: '100dvh',
-        background: 'var(--bg-canvas)',
-        color: 'var(--text-primary)',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '24px 20px calc(24px + var(--safe-bottom, 0px))',
-      }}
+      className="flex min-h-dvh flex-col items-center justify-center bg-canvas px-5 py-6 text-ink"
     >
-      <div
-        style={{
-          width: '100%',
-          maxWidth: 340,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          gap: 20,
-        }}
-      >
-        <BrandMark size={48} />
-        <div style={{ textAlign: 'center' }}>
-          <h1 style={{ fontSize: 'var(--text-title2)', fontWeight: 700, margin: 0 }}>Money Follows is locked</h1>
-          <p style={{ fontSize: 'var(--text-footnote)', color: 'var(--text-secondary)', margin: '6px 0 0' }}>
+      <div className="flex w-full max-w-[340px] flex-col items-center gap-5">
+        <span className="grid size-12 place-items-center rounded-2xl bg-tint-fill text-on-tint">
+          <Lock size={24} weight="fill" aria-hidden />
+        </span>
+        <div className="text-center">
+          <h1 className="text-title2 font-bold">Money Follows is locked</h1>
+          <p className="mt-1.5 text-footnote text-ink-2">
             Enter your passcode{webauthnId ? ' or use Face ID / Touch ID' : ''} to continue.
           </p>
         </div>
@@ -185,7 +165,7 @@ export function LockGate({ children }: { children?: ReactNode }) {
           role="status"
           aria-live="polite"
           aria-label={`${pin.length} digits entered`}
-          style={{ display: 'flex', gap: 12, minHeight: 20, alignItems: 'center' }}
+          className="flex min-h-5 items-center gap-3"
         >
           {[0, 1, 2, 3, 4, 5].map((i) => {
             const filled = i < pin.length;
@@ -194,15 +174,9 @@ export function LockGate({ children }: { children?: ReactNode }) {
             return (
               <span
                 key={i}
-                style={{
-                  width: 12,
-                  height: 12,
-                  borderRadius: 999,
-                  background: filled ? 'var(--brand)' : 'var(--fill-secondary)',
-                  border: filled ? 'none' : '1.5px solid var(--sep-opaque)',
-                  transition: 'transform 120ms ease, background 120ms ease',
-                  transform: filled ? 'scale(1.08)' : 'scale(1)',
-                }}
+                className={`size-3 rounded-full transition-all duration-150 ${
+                  filled ? 'scale-110 bg-tint-fill' : 'border border-line-strong bg-surface-2'
+                }`}
               />
             );
           })}
@@ -211,47 +185,22 @@ export function LockGate({ children }: { children?: ReactNode }) {
         {(waitSeconds > 0 || error) && (
           <div
             role="alert"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              fontSize: 'var(--text-footnote)',
-              color: 'var(--Status-Over-text, var(--red))',
-              textAlign: 'center',
-            }}
+            className="inline-flex items-center gap-1.5 text-center text-footnote text-bad"
           >
-            <Icon name="warning" size={16} />
+            <WarningCircle size={16} weight="fill" aria-hidden />
             <span>{waitSeconds > 0 ? `Locked for ${waitSeconds}s after repeated tries.` : error}</span>
           </div>
         )}
 
         {/* Keypad */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(3, 1fr)',
-            gap: 12,
-            width: '100%',
-            maxWidth: 280,
-          }}
-        >
+        <div className="grid w-full max-w-[280px] grid-cols-3 gap-3">
           {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
             <button
               key={digit}
               type="button"
               disabled={waitSeconds > 0 || busy}
               onClick={() => onDigit(digit)}
-              style={{
-                minHeight: 56,
-                borderRadius: 'var(--r-lg, 16px)',
-                background: 'var(--bg-grouped-row)',
-                border: '1px solid var(--sep)',
-                fontSize: 'var(--text-title2)',
-                fontWeight: 600,
-                fontVariantNumeric: 'tabular-nums',
-                color: 'var(--text-primary)',
-                cursor: 'pointer',
-              }}
+              className="pressable min-h-[56px] rounded-2xl bg-surface text-title2 font-semibold text-ink shadow-[0_0_0_0.5px_var(--color-edge)] hover:bg-press active:bg-press disabled:opacity-40 num"
             >
               {digit}
             </button>
@@ -264,36 +213,15 @@ export function LockGate({ children }: { children?: ReactNode }) {
               if (webauthnId) void tryBiometric();
               else setPin('');
             }}
-            style={{
-              minHeight: 56,
-              borderRadius: 'var(--r-lg, 16px)',
-              background: 'transparent',
-              border: '1px solid transparent',
-              fontSize: 'var(--text-footnote)',
-              fontWeight: 600,
-              color: 'var(--brand)',
-              display: 'grid',
-              placeItems: 'center',
-              cursor: 'pointer',
-            }}
+            className="pressable grid min-h-[56px] place-items-center rounded-2xl text-footnote font-semibold text-tint hover:bg-press active:bg-press"
           >
-            {webauthnId ? <Icon name="lock" size={22} /> : 'Clear'}
+            {webauthnId ? <Fingerprint size={24} weight="bold" aria-hidden /> : 'Clear'}
           </button>
           <button
             type="button"
             disabled={waitSeconds > 0 || busy}
             onClick={() => onDigit('0')}
-            style={{
-              minHeight: 56,
-              borderRadius: 'var(--r-lg, 16px)',
-              background: 'var(--bg-grouped-row)',
-              border: '1px solid var(--sep)',
-              fontSize: 'var(--text-title2)',
-              fontWeight: 600,
-              fontVariantNumeric: 'tabular-nums',
-              color: 'var(--text-primary)',
-              cursor: 'pointer',
-            }}
+            className="pressable min-h-[56px] rounded-2xl bg-surface text-title2 font-semibold text-ink shadow-[0_0_0_0.5px_var(--color-edge)] hover:bg-press active:bg-press disabled:opacity-40 num"
           >
             0
           </button>
@@ -302,18 +230,9 @@ export function LockGate({ children }: { children?: ReactNode }) {
             aria-label="Delete digit"
             disabled={busy || pin.length === 0}
             onClick={onBackspace}
-            style={{
-              minHeight: 56,
-              borderRadius: 'var(--r-lg, 16px)',
-              background: 'transparent',
-              border: '1px solid transparent',
-              color: 'var(--text-secondary)',
-              display: 'grid',
-              placeItems: 'center',
-              cursor: 'pointer',
-            }}
+            className="pressable grid min-h-[56px] place-items-center rounded-2xl text-ink-2 hover:bg-press active:bg-press disabled:opacity-30"
           >
-            ⌫
+            <Backspace size={22} weight="bold" aria-hidden />
           </button>
         </div>
 
@@ -333,15 +252,7 @@ export function LockGate({ children }: { children?: ReactNode }) {
             clearLockState();
             void signOut();
           }}
-          style={{
-            background: 'none',
-            border: 'none',
-            padding: '10px 12px',
-            minHeight: 44,
-            fontSize: 'var(--text-footnote)',
-            color: 'var(--text-secondary)',
-            cursor: 'pointer',
-          }}
+          className="min-h-11 px-3 py-2 text-footnote text-ink-2 hover:text-ink"
         >
           Forgot passcode? Sign out to reset lock
         </button>

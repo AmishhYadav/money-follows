@@ -7,10 +7,18 @@
 // Only `mfc_…` connector keys (kind = 'connector' in `access_tokens`, stored as SHA-256 hex)
 // are accepted. Shortcut keys (`mfs_…`) and missing/revoked keys are rejected with 401.
 
-import { corsHeaders, empty, json, serviceClient, sha256Hex } from '../_shared/server.ts';
+import {
+  type Admin,
+  adminClient,
+  corsHeaders,
+  json,
+  preflight,
+  sha256Hex,
+} from '../_shared/server.ts';
 import {
   type ContentBlock,
   type Tool,
+  ToolContent,
   type ToolContext,
   ToolError,
 } from './toolkit.ts';
@@ -42,8 +50,8 @@ export const SERVER_INSTRUCTIONS = [
   ' 1. Confirm before any bulk write (`add_transactions`, `update_transactions`). When importing a statement or receipt list, summarize the count and total first (or run `add_transactions` with `dry_run: true`) before writing.',
   ' 2. Never delete anything. No tool deletes transactions, categories, accounts, budgets, or notes.',
   ' 3. Everything Claude adds (`add_transactions`, `add_split`) goes to the user’s Inbox with `needs_review: true` and `source: "claude"` so the user stays in control.',
-  ' 4. Money units: tool inputs (`amount`, `target`, `starting_amount`) accept major currency units (e.g. `450` or `"450.50"` for ₹450.50, parsed via `parseMoney`) or explicit integer minor units via `*_minor` (100 paise = ₹1.00). Tool outputs include exact integer minor units (`Minor`) matching the app core directly alongside formatted strings (`₹450.50`).',
-  ' 5. When the user asks for a monthly review, spending audit, or written takeawaythey want to keep in the app, call `save_insight` (`kind: "monthly_review"` or `"note"`).',
+  ' 4. Money units: tool inputs (`amount`, `target`, `starting_amount`) accept major currency units (e.g. `450` or `"450.50"` for ₹450.50, parsed via `parseAmount`) or explicit integer minor units via `*_minor` (100 paise = ₹1.00). Tool outputs include exact integer minor units (`Minor`) matching the app core directly alongside formatted strings (`₹450.50`).',
+  ' 5. When the user asks for a monthly review, spending audit, or written takeaway they want to keep in the app, call `save_insight` (`kind: "monthly_review"` or `"note"`).',
 ].join('');
 
 interface RpcRequest {
@@ -67,7 +75,6 @@ export function extractKey(req: Request): { raw: string | null; validConnectorKe
   const fromPath = idx >= 0 && parts[idx + 1] ? decodeURIComponent(parts[idx + 1]) : null;
   const raw = fromPath || url.searchParams.get('key');
   if (!raw) return { raw: null, validConnectorKey: null };
-  // Must be a connector key (`mfc_...`), never a shortcut key (`mfs_...`)
   if (/^mfc_[A-Za-z0-9_-]{16,128}$/.test(raw)) {
     return { raw, validConnectorKey: raw };
   }
@@ -76,23 +83,32 @@ export function extractKey(req: Request): { raw: string | null; validConnectorKe
 
 async function authenticateConnector(
   req: Request,
-  admin: ReturnType<typeof serviceClient>,
+  admin: Admin,
 ): Promise<ToolContext | Response> {
   const { raw, validConnectorKey } = extractKey(req);
   if (!raw) {
     return json(
-      { error: 'Missing connector key. Open Money Follows → Settings → Claude to create your private link.' },
-      401,
+      {
+        error:
+          'Missing connector key. Open Money Follows → Settings → Claude to create your private link.',
+      },
+      { status: 401 },
     );
   }
   if (!validConnectorKey) {
     if (raw.startsWith('mfs_')) {
       return json(
-        { error: 'Shortcut keys (mfs_…) cannot be used with the MCP server. Use a Claude connector key (mfc_…).' },
-        401,
+        {
+          error:
+            'Shortcut keys (mfs_…) cannot be used with the MCP server. Use a Claude connector key (mfc_…).',
+        },
+        { status: 401 },
       );
     }
-    return json({ error: 'Invalid connector key format (expected mfc_…).' }, 401);
+    return json(
+      { error: 'Invalid connector key format (expected mfc_…).' },
+      { status: 401 },
+    );
   }
 
   const hash = await sha256Hex(validConnectorKey);
@@ -105,16 +121,18 @@ async function authenticateConnector(
 
   if (error) {
     console.error('[mcp] access_tokens lookup failed:', error.message);
-    return json({ error: 'Authentication check failed.' }, 500);
+    return json({ error: 'Authentication check failed.' }, { status: 500 });
   }
   if (!row || row.kind !== 'connector') {
     return json(
-      { error: 'Connector key is invalid or was revoked. Create a new link in Money Follows → Settings → Claude.' },
-      401,
+      {
+        error:
+          'Connector key is invalid or was revoked. Create a new link in Money Follows → Settings → Claude.',
+      },
+      { status: 401 },
     );
   }
 
-  // Touch last_used_at asynchronously / best-effort
   try {
     await admin
       .from('access_tokens')
@@ -128,6 +146,7 @@ async function authenticateConnector(
 }
 
 function toContentBlocks(out: unknown): ContentBlock[] {
+  if (out instanceof ToolContent) return out.blocks;
   if (out && typeof out === 'object' && '_mcp_content' in out) {
     return (out as { _mcp_content: ContentBlock[] })._mcp_content;
   }
@@ -135,7 +154,6 @@ function toContentBlocks(out: unknown): ContentBlock[] {
 }
 
 async function dispatch(msg: RpcRequest, ctx: ToolContext): Promise<RpcResponse | null> {
-  // JSON-RPC notifications have no `id` and expect no response object.
   if (msg.id === undefined) return null;
 
   const id = msg.id ?? null;
@@ -151,7 +169,9 @@ async function dispatch(msg: RpcRequest, ctx: ToolContext): Promise<RpcResponse 
   }
 
   const params =
-    msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params) ? msg.params : {};
+    msg.params && typeof msg.params === 'object' && !Array.isArray(msg.params)
+      ? msg.params
+      : {};
 
   switch (msg.method) {
     case 'initialize': {
@@ -185,8 +205,10 @@ async function dispatch(msg: RpcRequest, ctx: ToolContext): Promise<RpcResponse 
       return ok({
         tools: TOOLS.map((t) => ({
           name: t.name,
+          title: t.title,
           description: t.description,
           inputSchema: t.inputSchema,
+          ...(t.annotations ? { annotations: t.annotations } : {}),
         })),
       });
 
@@ -196,7 +218,10 @@ async function dispatch(msg: RpcRequest, ctx: ToolContext): Promise<RpcResponse 
       if (!tool) return fail(-32602, `Unknown tool: ${name}`);
 
       const rawArgs = params.arguments;
-      if (rawArgs !== undefined && (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs))) {
+      if (
+        rawArgs !== undefined &&
+        (typeof rawArgs !== 'object' || rawArgs === null || Array.isArray(rawArgs))
+      ) {
         return fail(-32602, 'Tool arguments must be a JSON object');
       }
       const args = (rawArgs ?? {}) as Record<string, unknown>;
@@ -228,15 +253,10 @@ async function dispatch(msg: RpcRequest, ctx: ToolContext): Promise<RpcResponse 
   }
 }
 
-export async function serveMcp(
-  req: Request,
-  admin: ReturnType<typeof serviceClient>,
-): Promise<Response> {
-  if (req.method === 'OPTIONS') {
-    return empty(204);
-  }
+export async function serveMcp(req: Request, admin: Admin): Promise<Response> {
+  const pre = preflight(req);
+  if (pre) return pre;
 
-  // Stateless Streamable HTTP: no server-push SSE stream on GET.
   if (req.method === 'GET') {
     return new Response(
       JSON.stringify({ error: 'Use POST for JSON-RPC messages (stateless MCP endpoint).' }),
@@ -254,13 +274,12 @@ export async function serveMcp(
   const auth = await authenticateConnector(req, admin);
   if (auth instanceof Response) return auth;
 
-  // Session termination is a no-op on a stateless endpoint.
   if (req.method === 'DELETE') {
-    return json({ ok: true }, 200);
+    return json({ ok: true }, { status: 200 });
   }
 
   if (req.method !== 'POST') {
-    return json({ error: 'Method not allowed' }, 405);
+    return json({ error: 'Method not allowed' }, { status: 405 });
   }
 
   let payload: unknown;
@@ -269,7 +288,7 @@ export async function serveMcp(
   } catch {
     return json(
       { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } },
-      400,
+      { status: 400 },
     );
   }
 
@@ -277,28 +296,32 @@ export async function serveMcp(
     if (payload.length === 0) {
       return json(
         { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Empty batch' } },
-        400,
+        { status: 400 },
       );
     }
     const results = (
       await Promise.all(payload.map((item) => dispatch(item as RpcRequest, auth)))
     ).filter((r): r is RpcResponse => r !== null);
-    if (results.length === 0) return empty(202);
-    return json(results, 200);
+    if (results.length === 0) {
+      return new Response(null, { status: 202, headers: corsHeaders });
+    }
+    return json(results, { status: 200 });
   }
 
   if (!payload || typeof payload !== 'object') {
     return json(
       { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } },
-      400,
+      { status: 400 },
     );
   }
 
   const response = await dispatch(payload as RpcRequest, auth);
-  if (response === null) return empty(202);
-  return json(response, 200);
+  if (response === null) {
+    return new Response(null, { status: 202, headers: corsHeaders });
+  }
+  return json(response, { status: 200 });
 }
 
 export async function handleMcp(req: Request): Promise<Response> {
-  return serveMcp(req, serviceClient());
+  return serveMcp(req, adminClient());
 }

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
-import { BrandMark } from '@/ui/icons';
+import { Lock } from '@phosphor-icons/react';
 import { useLockStore } from './passcode';
 
 /**
  * Best-effort app-switcher privacy cover.
- * On `visibilitychange` to `hidden` (and window blur when lock is on), covers the viewport so OS
- * app-switcher snapshots show the Money Follows mark instead of balances.
+ * On `visibilitychange` to `hidden`, covers the viewport so OS app-switcher snapshots show the
+ * Money Follows mark instead of balances.
  */
 export function Cover() {
   const coverEnabled = useLockStore((s) => s.coverEnabled);
@@ -34,28 +34,13 @@ export function Cover() {
     <div
       aria-hidden="true"
       data-testid="app-switcher-cover"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 9998,
-        background: 'var(--bg-canvas)',
-        display: 'grid',
-        placeItems: 'center',
-        pointerEvents: 'none',
-      }}
+      className="fixed inset-0 z-[9998] grid place-items-center bg-canvas pointer-events-none"
     >
-      <div style={{ display: 'grid', placeItems: 'center', gap: 12 }}>
-        <BrandMark size={56} />
-        <span
-          style={{
-            fontSize: 'var(--text-subhead)',
-            fontWeight: 600,
-            color: 'var(--text-secondary)',
-            letterSpacing: '-0.01em',
-          }}
-        >
-          Money Follows
+      <div className="grid place-items-center gap-3">
+        <span className="grid size-14 place-items-center rounded-2xl bg-tint-fill text-on-tint shadow-sm">
+          <Lock size={28} weight="fill" aria-hidden />
         </span>
+        <span className="text-subhead font-semibold tracking-tight text-ink-2">Money Follows</span>
       </div>
     </div>
   );

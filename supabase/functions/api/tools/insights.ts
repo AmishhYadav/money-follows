@@ -3,13 +3,13 @@
 // (`kind: 'note' | 'monthly_review'`), which appears in Insights inside the app.
 
 import {
-  date,
   text,
   ToolError,
+  uuid,
   type Tool,
 } from '../toolkit.ts';
-import type { Insight, InsightKind, ISODate } from '../../_shared/core/types.ts';
-import { loadProfile } from './shared.ts';
+import type { Insight } from '../../_shared/core/types.ts';
+import { loadProfile, optDate } from './shared.ts';
 
 function stripDuplicateHeading(title: string, md: string): string {
   const m = md.match(/^\s*#\s+([^\n]+)\n+/);
@@ -24,6 +24,8 @@ function stripDuplicateHeading(title: string, md: string): string {
 export const insightTools: Tool[] = [
   {
     name: 'save_insight',
+    title: 'Save note or monthly review',
+    annotations: { destructiveHint: false, idempotentHint: true },
     description:
       'Save a Markdown note or monthly review into the user’s Insights tab in Money Follows (`kind: "note" | "monthly_review"`). Supports Markdown headings, tables, lists, and blockquotes. Do not repeat `title` as a `# Heading` on line 1.',
     inputSchema: {
@@ -64,25 +66,25 @@ export const insightTools: Tool[] = [
     },
     run: async (a, ctx) => {
       await loadProfile(ctx);
-      const rawTitle = text(a, 'title', { required: true, max: 120 })!;
-      const rawBody = text(a, 'content', { required: true, max: 60000, trim: false })!;
+      const rawTitle = text(a.title, 'title', { max: 120 })!;
+      const rawBody = text(a.content, 'content', { max: 60000 })!;
       const content = stripDuplicateHeading(rawTitle, rawBody).trim();
       if (!content) {
         throw new ToolError('content cannot be empty.');
       }
 
-      const kind = (text(a, 'kind') ?? 'note') as InsightKind;
+      const kind = (text(a.kind, 'kind', { optional: true }) ?? 'note') as Insight['kind'];
       if (kind !== 'note' && kind !== 'monthly_review') {
         throw new ToolError('kind must be "note" or "monthly_review".');
       }
 
-      const periodStart = (date(a, 'period_start') ?? null) as ISODate | null;
-      const periodEnd = (date(a, 'period_end') ?? null) as ISODate | null;
+      const periodStart = optDate(a.period_start, 'period_start');
+      const periodEnd = optDate(a.period_end, 'period_end');
       if (periodStart && periodEnd && periodStart > periodEnd) {
         throw new ToolError(`period_start (${periodStart}) cannot be after period_end (${periodEnd}).`);
       }
 
-      const insightId = text(a, 'insight_id');
+      const insightId = text(a.insight_id, 'insight_id', { optional: true });
       const nowIso = new Date().toISOString();
 
       if (insightId) {
@@ -120,7 +122,6 @@ export const insightTools: Tool[] = [
         };
       }
 
-      // Deduplicate against an identical live insight for this user on retry
       const { data: existingRows } = await ctx.admin
         .from('insights')
         .select('*')
@@ -145,7 +146,7 @@ export const insightTools: Tool[] = [
       }
 
       const newRow: Insight = {
-        id: crypto.randomUUID(),
+        id: uuid(),
         user_id: ctx.userId,
         kind,
         title: rawTitle,
