@@ -67,6 +67,35 @@ export function convert(minor: Minor, rate: number, from: Currency, to: Currency
   return roundMinor((minor / minorFactor(from)) * rate * minorFactor(to));
 }
 
+/** Reference INR value of 1 unit of each currency when offline or when no live rate exists. */
+export const FALLBACK_INR_PER_UNIT: Readonly<Record<string, number>> = {
+  INR: 1,
+  USD: 84.1,
+  EUR: 91.2,
+  GBP: 108.4,
+  AED: 22.9,
+  SGD: 63.1,
+  CAD: 60.8,
+  AUD: 55.2,
+  JPY: 0.55,
+  CHF: 95.4,
+  THB: 2.46,
+  MYR: 19.1,
+};
+
+export const roundRate = (r: number): number => Number(r.toFixed(6));
+
+/** Offline fallback rate using `FALLBACK_INR_PER_UNIT` when no server or ledger rate exists. */
+export function lookupFallbackRate(from: Currency, to: Currency): number | null {
+  const src = from.toUpperCase();
+  const dst = to.toUpperCase();
+  if (src === dst) return 1;
+  const srcInr = FALLBACK_INR_PER_UNIT[src];
+  const dstInr = FALLBACK_INR_PER_UNIT[dst];
+  if (!srcInr || !dstInr) return null;
+  return roundRate(srcInr / dstInr);
+}
+
 export function sum(values: Iterable<Minor>): Minor {
   let total = 0;
   for (const v of values) total += v;

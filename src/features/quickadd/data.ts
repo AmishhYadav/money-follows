@@ -3,7 +3,7 @@
 
 import { clock, localDateOf, zonedNow, zonedToUtc } from '@core/dates.ts';
 import { txnDate } from '@core/ledger.ts';
-import { convert } from '@core/money.ts';
+import { convert, lookupFallbackRate } from '@core/money.ts';
 import { applyRules } from '@core/rules.ts';
 import { payeeKey } from '@core/text.ts';
 import type { Transaction, TxnKind } from '@core/types.ts';
@@ -172,6 +172,13 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
     : d;
   const payee_id = rememberPayee(draft, now);
   const rate = draft.currency.toUpperCase() === base.toUpperCase() ? 1 : draft.fx_rate!;
+  const fromAcc = draft.account_id ? state.rows.accounts[draft.account_id] : undefined;
+  const toAcc = draft.to_account_id ? state.rows.accounts[draft.to_account_id] : undefined;
+  let to_amount: number | null = null;
+  if (draft.kind === 'transfer' && fromAcc && toAcc && fromAcc.currency !== toAcc.currency) {
+    const crossRate = lookupFallbackRate(fromAcc.currency, toAcc.currency) ?? 1;
+    to_amount = convert(draft.amount, crossRate, fromAcc.currency, toAcc.currency);
+  }
   const fields = {
     kind: draft.kind,
     amount: draft.amount,
@@ -180,7 +187,7 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
     amount_base: draft.currency.toUpperCase() === base.toUpperCase() ? draft.amount : convert(draft.amount, rate, draft.currency, base),
     account_id: draft.account_id,
     to_account_id: draft.kind === 'transfer' ? draft.to_account_id : null,
-    to_amount: null,
+    to_amount,
     category_id: draft.kind === 'transfer' ? null : draft.category_id,
     payee_id,
     payee: draft.payee.trim() || null,
@@ -202,7 +209,6 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
     txn = {
       ...rowBase(),
       ...fields,
-      to_amount: null,
       occurred_at: occurredAt(draft.date, opts.today, opts.timeZone, now),
       needs_review: false,
       source: 'manual',

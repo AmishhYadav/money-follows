@@ -9,7 +9,7 @@ import { parseSms } from '../_shared/core/sms.ts';
 import { parseQuickText } from '../_shared/core/quicktext.ts';
 import { applyRules, matchPayeeMemory } from '../_shared/core/rules.ts';
 import { dedupeKey, sha256Hex, smsHash } from '../_shared/core/dedupe.ts';
-import { formatMoney } from '../_shared/core/money.ts';
+import { convert, formatMoney, lookupFallbackRate } from '../_shared/core/money.ts';
 import { addDays, daysLeftIn, isISODate, localDateOf, periodOf, zonedNow, zonedToUtc } from '../_shared/core/dates.ts';
 import { fold } from '../_shared/core/text.ts';
 import { incomeOf, linesByTxn, spendParts } from '../_shared/core/ledger.ts';
@@ -18,6 +18,7 @@ import type {
   Account,
   Budget,
   Category,
+  Currency,
   ISODate,
   Payee,
   PaymentMode,
@@ -511,7 +512,12 @@ export async function serveCapture(
             note: finalTarget.note,
           });
 
-    const currency = ctx.profile?.base_currency ?? 'INR';
+    const targetAccount = ctx.accounts.find((a) => a.id === finalTarget.account_id);
+    const baseCurrency = (ctx.profile?.base_currency ?? 'INR') as Currency;
+    const currency = (targetAccount?.currency ?? baseCurrency) as Currency;
+    const isBase = currency.toUpperCase() === baseCurrency.toUpperCase();
+    const fx_rate = isBase ? 1 : (lookupFallbackRate(currency, baseCurrency) ?? 1);
+    const amount_base = isBase ? finalTarget.amount : convert(finalTarget.amount, fx_rate, currency, baseCurrency);
     const nowIso = now.toISOString();
 
     const row: Record<string, unknown> = {
@@ -519,8 +525,8 @@ export async function serveCapture(
       kind: finalTarget.kind,
       amount: finalTarget.amount,
       currency,
-      fx_rate: 1,
-      amount_base: finalTarget.amount,
+      fx_rate,
+      amount_base,
       account_id: finalTarget.account_id,
       to_account_id: parsed.toAccountId,
       to_amount: parsed.toAccountId ? finalTarget.amount : null,
@@ -646,7 +652,12 @@ export async function serveCapture(
 
     const explicitDate =
       typeof payload.date === 'string' && isISODate(payload.date) ? (payload.date as ISODate) : captureToday;
-    const currency = ctx.profile?.base_currency ?? 'INR';
+    const targetAccount = ctx.accounts.find((a) => a.id === finalTarget.account_id);
+    const baseCurrency = (ctx.profile?.base_currency ?? 'INR') as Currency;
+    const currency = (targetAccount?.currency ?? baseCurrency) as Currency;
+    const isBase = currency.toUpperCase() === baseCurrency.toUpperCase();
+    const fx_rate = isBase ? 1 : (lookupFallbackRate(currency, baseCurrency) ?? 1);
+    const amount_base = isBase ? finalTarget.amount : convert(finalTarget.amount, fx_rate, currency, baseCurrency);
     const nowIso = now.toISOString();
 
     const meta: Record<string, unknown> = {
@@ -662,8 +673,8 @@ export async function serveCapture(
       kind: finalTarget.kind,
       amount: finalTarget.amount,
       currency,
-      fx_rate: 1,
-      amount_base: finalTarget.amount,
+      fx_rate,
+      amount_base,
       account_id: finalTarget.account_id,
       to_account_id: null,
       to_amount: null,

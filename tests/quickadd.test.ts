@@ -61,6 +61,45 @@ describe('saveDraft', () => {
     expect(Object.keys(state().rows.payees)).toHaveLength(0);
   });
 
+  it('automatically calculates to_amount for cross-currency transfers', () => {
+    useDB.setState((s) => ({
+      rows: {
+        ...s.rows,
+        accounts: {
+          usd_acc: {
+            id: 'usd_acc', user_id: 'u', name: 'US Bank', type: 'bank', currency: 'USD',
+            opening_balance: 10000, opening_date: '2026-01-01', credit_limit: null, statement_day: null,
+            due_day: null, institution: null, last4: null, color: 'blue', icon: 'bank',
+            default_mode_id: null, include_in_net_worth: true, archived: false, position: 0,
+            note: null, deleted_at: null,
+          },
+          inr_acc: {
+            id: 'inr_acc', user_id: 'u', name: 'HDFC', type: 'bank', currency: 'INR',
+            opening_balance: 500000, opening_date: '2026-01-01', credit_limit: null, statement_day: null,
+            due_day: null, institution: null, last4: null, color: 'blue', icon: 'bank',
+            default_mode_id: null, include_in_net_worth: true, archived: false, position: 1,
+            note: null, deleted_at: null,
+          },
+        },
+      },
+    }));
+
+    const { txn } = saveDraft(draft({
+      kind: 'transfer',
+      account_id: 'usd_acc',
+      to_account_id: 'inr_acc',
+      currency: 'USD',
+      amount: 1000,
+      fx_rate: 84.1,
+    }), opts);
+
+    expect(txn.kind).toBe('transfer');
+    expect(txn.account_id).toBe('usd_acc');
+    expect(txn.to_account_id).toBe('inr_acc');
+    expect(txn.amount).toBe(1000);
+    expect(txn.to_amount).toBe(84100);
+  });
+
   it('a backdated entry keeps the current clock time on that day', () => {
     const { txn } = saveDraft(draft({ date: '2026-11-03' }), opts);
     expect(txn.occurred_at).toBe('2026-11-03T08:00:00.000Z');

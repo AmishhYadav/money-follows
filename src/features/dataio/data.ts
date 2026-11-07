@@ -4,11 +4,10 @@ import { useDB, putMany, patch, patchProfile, TABLES, READ_ONLY, type TableName,
 import { parseCsv, serializeCsv, type CsvColumnMapping, type CsvParseResult, type CsvPresetId, type ParsedCsvRow } from '@core/csv';
 import { applyRules, matchPayeeMemory } from '@core/rules';
 import { isDuplicate } from '@core/dedupe';
-import { convert, minorDigits } from '@core/money';
+import { convert, lookupFallbackRate, minorDigits } from '@core/money';
 import { localDateOf } from '@core/dates';
 import { fold } from '@core/text';
 import type { Currency, LocalDate, Profile, Rule, Transaction, UUID } from '@core/types';
-import { lookupFallbackRate } from '@/features/settings/fx';
 
 export const BACKUP_SCHEMA_VERSION = 1;
 
@@ -49,10 +48,11 @@ export function prepareCsvImportPreview(
   const rules = active(Object.values(state.rows.rules)) as Rule[];
   const existingTxns = active(Object.values(state.rows.transactions));
   const profile = state.profile;
+  const defaultAcct = opts.defaultAccountId ? state.rows.accounts[opts.defaultAccountId] : undefined;
   const parseResult = parseCsv(rawCsv, {
     preset: opts.preset,
     mapping: opts.mapping,
-    defaultCurrency: profile?.base_currency ?? 'INR',
+    defaultCurrency: defaultAcct?.currency ?? profile?.base_currency ?? 'INR',
   });
 
   const fallbackAccountId = opts.defaultAccountId ?? profile?.settings.default_account_id ?? accounts[0]?.id ?? null;
@@ -175,15 +175,17 @@ export function commitCsvImport(items: ImportPreviewItem[], preset: CsvPresetId 
     const memory = matchPayeeMemory(existingPayees, item.payee);
     const row = item.row;
     const acct = item.accountId ? state.rows.accounts[item.accountId] : undefined;
-    const currency = (row.currency || acct?.currency || baseCurrency) as Currency;
+    const csvHasExplicitCurrency = Boolean(row.raw && Object.keys(row.raw).some((k) => /(curr|iso|ccy)/i.test(k) && row.raw[k]?.trim()));
+    const currency = (csvHasExplicitCurrency && row.currency ? row.currency : acct?.currency || row.currency || baseCurrency) as Currency;
     const isBase = currency.toUpperCase() === baseCurrency.toUpperCase();
     const fx_rate = isBase ? 1 : (lookupFallbackRate(currency, baseCurrency) ?? 1);
     const amount_base = isBase ? row.amount : convert(row.amount, fx_rate, currency, baseCurrency);
+    const kind = row.kind === 'transfer' ? 'expense' : row.kind;
     return {
       id: crypto.randomUUID(),
       user_id: userId,
       deleted_at: null,
-      kind: row.kind,
+      kind,
       amount: row.amount,
       currency,
       fx_rate,

@@ -8,8 +8,9 @@ import { parseQuickText } from '@core/quicktext';
 import { parseSms } from '@core/sms';
 import { applyRules, matchPayeeMemory } from '@core/rules';
 import { fold } from '@core/text';
+import { convert, lookupFallbackRate } from '@core/money';
 import { todayISO } from '@core/dates';
-import type { Account, LocalDate, PaymentMode, Transaction, UUID } from '@core/types';
+import type { Account, Currency, LocalDate, PaymentMode, Transaction, UUID } from '@core/types';
 
 const STORAGE_KEY = 'mf:shortcut';
 
@@ -133,7 +134,12 @@ function recordLocalCapture(fields: {
   const existing = liveRows('transactions');
   if (isDuplicate({ dedupe_key: fields.dedupeKey, amount: fields.amount, date: fields.date, kind: fields.kind, account_id: fields.accountId, payee: fields.payee }, existing, state.profile?.timezone ?? 'UTC')) return null;
   const now = new Date().toISOString();
-  const currency = state.profile?.base_currency ?? 'INR';
+  const baseCurrency = (state.profile?.base_currency ?? 'INR') as Currency;
+  const acct = fields.accountId ? state.rows.accounts[fields.accountId] : undefined;
+  const currency = (acct?.currency ?? baseCurrency) as Currency;
+  const isBase = currency.toUpperCase() === baseCurrency.toUpperCase();
+  const fx_rate = isBase ? 1 : (lookupFallbackRate(currency, baseCurrency) ?? 1);
+  const amount_base = isBase ? fields.amount : convert(fields.amount, fx_rate, currency, baseCurrency);
   const txn: Transaction = {
     id: newId(),
     user_id: userId,
@@ -141,8 +147,8 @@ function recordLocalCapture(fields: {
     kind: fields.kind,
     amount: fields.amount,
     currency,
-    fx_rate: 1,
-    amount_base: fields.amount,
+    fx_rate,
+    amount_base,
     account_id: fields.accountId,
     to_account_id: fields.toAccountId ?? null,
     to_amount: fields.toAccountId ? fields.amount : null,

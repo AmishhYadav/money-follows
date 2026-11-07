@@ -188,4 +188,31 @@ describe('capture handler', () => {
     expect((await sms.json()).skipped).toBe(true);
     expect(db.table('transactions').filter((row) => row.user_id === OWNER)).toHaveLength(0);
   });
+
+  it('correctly values captured transactions when the target account uses a foreign currency', async () => {
+    const db = await makeAdmin();
+    db.tables.accounts = [{
+      id: 'acc-usd',
+      user_id: OWNER,
+      name: 'Chase Checking',
+      type: 'bank',
+      currency: 'USD',
+      institution: 'Chase',
+      last4: '9999',
+      deleted_at: null,
+      archived: false,
+    }];
+    const res = await serveCapture(
+      post('https://example.test/functions/v1/api/capture/text', { text: '50 coffee chase' }),
+      db,
+      { now: NOW },
+    );
+    expect(res.status).toBe(200);
+    const txn = db.table('transactions').find((r) => r.user_id === OWNER && r.account_id === 'acc-usd');
+    expect(txn).toBeDefined();
+    expect(txn?.currency).toBe('USD');
+    expect(txn?.amount).toBe(5000);
+    expect(txn?.fx_rate).toBe(84.1);
+    expect(txn?.amount_base).toBe(420500);
+  });
 });

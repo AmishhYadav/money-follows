@@ -46,7 +46,7 @@ export const TxnRow = memo(function TxnRow({ txn, category, account, meta, fresh
         {second ? <span className="block truncate text-footnote text-ink-2">{second}</span> : null}
       </span>
       <span className="shrink-0 text-right">
-        <Amount value={txn.kind === 'adjustment' ? txn.amount_base : txn.amount} currency={txn.currency} kind={kindOf(txn)} size="body" />
+        <Amount value={txn.amount} currency={txn.currency} kind={kindOf(txn)} size="body" />
         {split ? (
           <span className="block text-caption text-ink-3">
             yours <Amount value={txn.my_share ?? 0} currency={txn.currency} kind="neutral" size="inherit" tone={false} />
