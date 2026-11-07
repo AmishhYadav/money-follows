@@ -149,6 +149,30 @@ describe('capture handler', () => {
     expect(db.table('access_tokens')[0].last_used_at).toBeTruthy();
   });
 
+  it('sends capture notices with the Vault-compatible VAPID key shape', async () => {
+    const db = await makeAdmin();
+    (db.table('profiles')[0].settings as { notify: { captures: boolean } }).notify.captures = true;
+    db.tables.push_subscriptions = [{
+      id: 'push-1', user_id: OWNER, endpoint: 'https://push.example.test/subscription', p256dh: 'public-key', auth: 'auth-secret',
+    }];
+    const vapid = { publicKey: 'test-public', privateJwk: {} };
+    const sendPushFn = vi.fn(async () => ({ ok: true, status: 201, gone: false }));
+
+    const response = await serveCapture(
+      post('https://example.test/functions/v1/api/capture/text', { text: '250 chai' }),
+      db,
+      { now: NOW, vapid, sendPushFn },
+    );
+
+    expect(response.status).toBe(200);
+    expect(sendPushFn).toHaveBeenCalledWith(
+      { endpoint: 'https://push.example.test/subscription', p256dh: 'public-key', auth: 'auth-secret' },
+      expect.objectContaining({ url: '/inbox', tag: 'mf-capture' }),
+      vapid,
+      'mailto:hello@moneyfollows.app',
+    );
+  });
+
   it('rejects keys in query strings and skips promotional or OTP SMS without inserting', async () => {
     const db = await makeAdmin();
     const queryKeyRequest = post(`https://example.test/functions/v1/api/capture/text?key=${KEY}`, { text: '250 chai' }, null);

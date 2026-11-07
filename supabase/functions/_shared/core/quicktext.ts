@@ -6,7 +6,7 @@
 
 import type { Account, Category, ISODate, Minor, Payee, PaymentMode, TransactionKind, UUID } from './types.ts';
 import { addDays, isISODate, todayISO } from './dates.ts';
-import { cleanPayee, fold } from './text.ts';
+import { cleanPayee, fold, titleCase } from './text.ts';
 
 export interface QuickTextContext {
   today?: ISODate;
@@ -417,7 +417,11 @@ export function parseQuickText(raw: string, ctx: QuickTextContext = {}): ParsedQ
 
   const rawPhrase = remainingWords.join(' ').trim();
   const note = rawPhrase;
-  let payee = cleanPayee(rawPhrase);
+  // Shorthand is commonly dictated or typed in lowercase. Make an all-lowercase
+  // phrase readable while preserving deliberate mixed-case merchant names such
+  // as "iPhone" or "PhonePe".
+  const cleanedPhrase = cleanPayee(rawPhrase);
+  let payee = cleanedPhrase === cleanedPhrase.toLowerCase() ? titleCase(cleanedPhrase) : cleanedPhrase;
 
   // 8. Resolve category & payee memory from context
   let categoryHint: string | null = null;

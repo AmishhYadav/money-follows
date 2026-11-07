@@ -3,7 +3,7 @@
 // applies payee memory and active categorisation rules, enforces idempotency on `dedupe_key`,
 // and sends a Web Push notification when `profile.settings.notify.captures` is enabled.
 
-import { adminClient, preflight, json } from '../_shared/server.ts';
+import { adminClient, preflight, json, vapidKeys } from '../_shared/server.ts';
 import { sendPush, type VapidKeys } from '../_shared/webpush.ts';
 import { parseSms } from '../_shared/core/sms.ts';
 import { parseQuickText } from '../_shared/core/quicktext.ts';
@@ -120,6 +120,7 @@ function resolveAccountForSms(
   last4: string | null,
   institution: string | null,
   typeHint: 'bank' | 'credit_card' | 'wallet' | null,
+  defaultAccountId?: string | null,
 ): Account | null {
   const active = accounts.filter((a) => !a.archived && !a.deleted_at);
   if (active.length === 0) return null;
@@ -150,7 +151,7 @@ function resolveAccountForSms(
     if (byKind) return byKind;
   }
 
-  return active.find((a) => a.is_default) ?? active[0];
+  return active.find((a) => a.id === defaultAccountId) ?? active[0];
 }
 
 function resolveModeBySlug(modes: PaymentMode[], slug: string | null): PaymentMode | null {
@@ -167,16 +168,12 @@ function resolveModeBySlug(modes: PaymentMode[], slug: string | null): PaymentMo
   );
 }
 
-function envVapid(): VapidKeys | null {
+function vapidSubject(): string {
   try {
     const d = (globalThis as { Deno?: { env?: { get(k: string): string | undefined } } }).Deno;
-    const publicKey = d?.env?.get('VAPID_PUBLIC_KEY') ?? '';
-    const privateKey = d?.env?.get('VAPID_PRIVATE_KEY') ?? '';
-    const subject = d?.env?.get('VAPID_SUBJECT') ?? 'mailto:hello@moneyfollows.app';
-    if (!publicKey || !privateKey) return null;
-    return { publicKey, privateKey, subject };
+    return d?.env?.get('VAPID_SUBJECT') ?? 'mailto:hello@moneyfollows.app';
   } catch {
-    return null;
+    return 'mailto:hello@moneyfollows.app';
   }
 }
 
@@ -215,9 +212,7 @@ async function notifyCapturePush(
   const capturesEnabled = ctx.profile?.settings?.notify?.captures ?? true;
   if (!capturesEnabled) return 0;
 
-  const vapid = opts.vapid !== undefined ? opts.vapid : envVapid();
   const pushFn = opts.sendPushFn ?? sendPush;
-  if (!vapid && !opts.sendPushFn) return 0;
 
   const { data: subs } = await admin
     .from('push_subscriptions')
@@ -225,6 +220,16 @@ async function notifyCapturePush(
     .eq('user_id', userId);
 
   if (!subs || subs.length === 0) return 0;
+
+  // Keep the private VAPID JWK in Vault, consistent with the normal push and
+  // tick handlers. A supplied sender can use the harmless shape below in unit
+  // tests without requiring the Vault helper.
+  const vapid =
+    opts.vapid !== undefined
+      ? opts.vapid
+      : await vapidKeys(admin as Parameters<typeof vapidKeys>[0]).catch(() => null);
+  if (!vapid && !opts.sendPushFn) return 0;
+  const keys = vapid ?? { publicKey: 'test-pub', privateJwk: {} };
 
   const cat = txn.category_id ? ctx.categories.find((c) => c.id === txn.category_id) : null;
   const hideAmounts = Boolean(ctx.profile?.settings?.hide_amounts_in_notifications);
@@ -236,7 +241,8 @@ async function notifyCapturePush(
       const res = await pushFn(
         { endpoint: s.endpoint, p256dh: s.p256dh, auth: s.auth },
         payload,
-        vapid ?? { publicKey: 'test-pub', privateKey: 'test-priv', subject: 'mailto:test@example.com' },
+        keys,
+        vapidSubject(),
       );
       if (res.ok) sentCount++;
     } catch {
@@ -603,6 +609,7 @@ export async function serveCapture(
       parsed.last4,
       parsed.accountHint.institution,
       parsed.accountHint.type,
+      ctx.profile?.settings?.default_account_id,
     );
     const matchedMode = resolveModeBySlug(ctx.modes, parsed.accountHint.mode);
     const rawMerchant = parsed.merchant || parsed.vpa || (kind === 'income' ? 'Bank credit' : 'Card / UPI spend');

@@ -570,6 +570,88 @@ function resolveKind(
 }
 
 /**
+ * Some Indian bank exports are nominally CSV but leave the commas in lakh-formatted
+ * amounts unquoted.  For example, a six-column row can arrive as nine cells when
+ * `1,25,000.00` and `46,000.00` are in the credit and balance columns.  Keep the
+ * RFC-4180 tokenizer strict, then repair only surplus cells that can unambiguously
+ * form bank-money columns.
+ */
+function isBankMoneyHeader(header: string): boolean {
+  // `Dr/Cr` is a direction marker, unlike separate `Dr` and `Cr` amount columns.
+  if (/^\s*(?:dr|cr)\.?\s*\/\s*(?:dr|cr)\.?\s*$/i.test(header)) return false;
+  return /\b(?:debit|credit|withdrawal|deposit|amount|balance|dr|cr)\b/i.test(
+    header.replace(/[._/()-]+/g, ' '),
+  );
+}
+
+function isLooseBankMoneyCell(parts: string[]): boolean {
+  if (parts.length === 1 && !parts[0].trim()) return true;
+  if (parts.some((part) => !part.trim())) return false;
+
+  let value = parts.map((part) => part.trim()).join(',');
+  value = value
+    .replace(/^\(\s*/, '')
+    .replace(/\s*\)$/, '')
+    .replace(/^(?:₹|rs\.?|inr)\s*/i, '')
+    .replace(/\s*(?:dr|cr|debit|credit)\.?$/i, '')
+    .replace(/^[+-]/, '')
+    .trim();
+
+  // Accept ungrouped amounts plus conventional international and Indian/lakh
+  // grouping. Reject malformed partitions such as `000,2,000`, which prevents a
+  // leading fragment from being mistaken for a complete debit or credit amount.
+  const integer = '(?:0|[1-9]\\d*)';
+  const grouped =
+    '(?:[1-9]\\d{0,2}(?:,\\d{3})+|[1-9]\\d{0,2}(?:,\\d{2})*,\\d{3})';
+  return new RegExp(`^(?:${integer}|${grouped})(?:\\.\\d{1,2})?$`).test(value);
+}
+
+function repairLooseBankAmounts(cells: string[], headers: string[]): string[] {
+  if (cells.length <= headers.length) return cells;
+
+  const moneyColumns = headers.map(isBankMoneyHeader);
+  if (!moneyColumns.some(Boolean)) return cells;
+
+  const memo = new Map<string, string[] | null>();
+  const partition = (headerIndex: number, cellIndex: number): string[] | null => {
+    const key = `${headerIndex}:${cellIndex}`;
+    if (memo.has(key)) return memo.get(key) ?? null;
+
+    if (headerIndex === headers.length) {
+      const complete = cellIndex === cells.length ? [] : null;
+      memo.set(key, complete);
+      return complete;
+    }
+
+    const remainingHeaders = headers.length - headerIndex - 1;
+    let result: string[] | null = null;
+
+    if (!moneyColumns[headerIndex]) {
+      if (cellIndex < cells.length) {
+        const rest = partition(headerIndex + 1, cellIndex + 1);
+        if (rest) result = [cells[cellIndex], ...rest];
+      }
+    } else {
+      const maxEnd = cells.length - remainingHeaders;
+      for (let end = cellIndex + 1; end <= maxEnd; end++) {
+        const amountParts = cells.slice(cellIndex, end);
+        if (!isLooseBankMoneyCell(amountParts)) continue;
+        const rest = partition(headerIndex + 1, end);
+        if (rest) {
+          result = [amountParts.map((part) => part.trim()).join(','), ...rest];
+          break;
+        }
+      }
+    }
+
+    memo.set(key, result);
+    return result;
+  };
+
+  return partition(0, 0) ?? cells;
+}
+
+/**
  * Parses a CSV string using either an auto-detected preset, a specified `CsvPresetId`,
  * or an explicit `CsvColumnMapping`.
  */
@@ -632,7 +714,10 @@ export function parseCsv(
   const seenKeys = new Map<string, number>();
 
   for (let rIdx = headerRowIdx + 1; rIdx < table.length; rIdx++) {
-    const cells = table[rIdx];
+    const cells =
+      detectedPreset === 'bank_generic'
+        ? repairLooseBankAmounts(table[rIdx], headers)
+        : table[rIdx];
     const rawObj: Record<string, string> = {};
     headers.forEach((h, i) => {
       rawObj[h] = cells[i] ?? '';

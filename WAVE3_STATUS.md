@@ -1,6 +1,6 @@
 # Wave 3 Status & Complete Build Inventory
 
-Last updated: 2026-11-07 (paused at user request after Wave 3 integration work; see the current verification snapshot and remaining checklist below).
+Last updated: 2026-11-07 (Wave 3 is fully integrated, verified, and at its hold point. Do not deploy or apply the pending tick migration as part of this wave.)
 
 ---
 
@@ -11,7 +11,7 @@ Last updated: 2026-11-07 (paused at user request after Wave 3 integration work; 
 | **Phase 0** | Design system, core money/ledger/dates, local-first store & sync, shell, Home & Quick Add prototypes, QA harness | **Complete & verified** (`82b6b7e`–`64898db`) |
 | **Wave 1** | **A** Quick Add + Activity · **B** Accounts, categories, modes · **C** Home + budgets | **Complete, wired & verified** (`7465094`–`ed7d1d1`) |
 | **Wave 2** | **D** People, splits, groups, share links · **E** Recurring, bills, loans, goals, tick · **F** Insights, reports, recaps, charts | **Complete, wired & verified** (`79c4f8b`–`bdcc758`, 539/539 tests passing) |
-| **Wave 3** | **G** Capture, rules, import/export · **H** Claude MCP connector · **I** Trust, lock, notifications, FX, settings | **Mostly implemented and integrated** (routes, shell lock, server handlers, Insights notes, core helper exports, clipboard assist); paused before final G fixes and full verification (see Sections 4–5) |
+| **Wave 3** | **G** Capture, rules, import/export · **H** Claude MCP connector · **I** Trust, lock, notifications, FX, settings | **Complete, integrated, and verified** (routes, shell lock, server handlers, Insights notes, core helper exports, clipboard assist, Capture parser fixes, and full acceptance checks) |
 
 ---
 
@@ -123,25 +123,20 @@ Last updated: 2026-11-07 (paused at user request after Wave 3 integration work; 
 
 ---
 
-## 4. Verification Snapshot (Paused)
+## 4. Verification Snapshot (Complete)
 
-- Current `main` / `origin/main`: `f6c636d` (`refactor: align MCP transaction rules, dedupe keys, and tests`).
-- One local uncommitted change remains: `tests/claude.test.ts` (adds prompt launch/copy success and failure coverage).
-- Focused H suites passed **32 tests** across MCP and Claude. Focused I suites passed **85 tests**; I also reports its Deno check passed.
-- `tests/capture.test.ts` now exists and covers capture routes, bearer auth, production URL paths, and dedupe. G reported one case-sensitive expectation mismatch (`chai`/`Chai`) plus remaining focused parser/CSV failures.
-- The latest `npm run typecheck` failed on three G-owned errors in `supabase/functions/api/capture.ts`:
-  1. account fallback reads `Account.is_default`, which is not in the schema;
-  2. a VAPID test fallback uses `privateKey` instead of the current `privateJwk` shape;
-  3. `formatCaptureNotificationBody` is called with the wrong number of arguments.
-- The complete repository test suite, final full typecheck, `npm run build`, `deno check api/index.ts`, and visual QA across the new Settings routes have **not** been run in this pass.
+- The previously uncommitted `tests/claude.test.ts` work was already preserved in `3bca525`; the worktree was clean before this completion pass.
+- Corrected Capture's account-default lookup to use `profile.settings.default_account_id`, moved VAPID lookup to the shared Vault helper, and supplied the required VAPID subject to push delivery. The Capture suite now also verifies the `privateJwk` VAPID shape and delivery call.
+- Corrected the quick-text payee casing, Indian bank CSV reparsing for unquoted lakh-formatted amounts, and supported Indian SMS variations for merchant, account suffix, UPI reference, direction, and institution detection.
+- `npm run typecheck` passes.
+- `npm test` passes: **694 tests across 40 test files**.
+- `cd supabase/functions && npx -y deno check api/index.ts` passes.
+- `npm run build` passes; the PWA precache contains 109 entries.
+- Visual QA completed with zero page/console errors: 60 full Settings-route captures across iPhone/Mac and light/dark themes, plus XXXL type, reduced-motion, high-contrast/reduced-transparency, and Chromium glass checks.
 
-## 5. Remaining Wave 3 Work (Resume Checklist)
+## 5. Wave 3 Hold Point
 
-1. Fix the three `capture.ts` type errors listed above and the reported focused G test failures. Re-run the capture handler tests and the SMS, quick-text, rules, dedupe, and CSV suites.
-2. Review the uncommitted `tests/claude.test.ts` change, then preserve or commit it with the rest of the Wave 3 work.
-3. Run the full acceptance checks: `npm run typecheck`, `npm test`, `cd supabase/functions && npx -y deno check api/index.ts`, and `npm run build`.
-4. Run Playwright visual QA on all new `/settings/*` routes, including iPhone and Mac views.
-5. Update the stale Wave 3 summary in `HANDOFF.md` after verification, then stop at the Wave 3 hold point. Do not deploy or apply the pending tick migration as part of this work.
+Wave 3 has no remaining implementation or verification work. It is intentionally held before deployment: do not deploy the API or apply `20261104000200_tick.sql` here. The next engineering work is Wave 4 integration, accessibility, performance, and the separately authorised go-live sequence.
 
 ## 6. Completed Lead Integration
 

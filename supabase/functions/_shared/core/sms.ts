@@ -152,6 +152,16 @@ function detectDirection(text: string): 'debit' | 'credit' | null {
   ) {
     return 'debit';
   }
+  // Some card issuers phrase a completed purchase as "Thank you for using ... Card
+  // ... for Rs ..." without any debit/spend verb.  The card + paid amount makes this
+  // unambiguous, while the reject list above still excludes declined/promotional SMS.
+  if (
+    /\b(?:thank\s+you\s+for\s+)?using\b[^.;\n]{0,80}\b(?:debit\s+|credit\s+)?card\b[^.;\n]{0,60}\bfor\s+(?:a\s+)?(?:purchase\s+)?(?:worth\s+)?(?:rs\.?|inr|₹|\d)/i.test(
+      text,
+    )
+  ) {
+    return 'debit';
+  }
 
   // Check single-verb presence when only one of debit/credit appears
   const hasDebit = /\b(?:debited|spent|withdrawn|deducted|paid|sent)\b/i.test(text);
@@ -177,8 +187,9 @@ function detectDirection(text: string): 'debit' | 'credit' | null {
  */
 function extractLast4(text: string): string | null {
   const patterns: RegExp[] = [
-    /\b(?:a\/c|acct?|account|card)\s*(?:no\.?|number|ending(?:\s+with|\s+in)?)?\s*(?:[xX*#.-]+|\bxx+)?(\d{3,4})\b/i,
-    /\b(?:card|a\/c|acct?)\s+ending\s+(?:with\s+|in\s+)?(\d{4})\b/i,
+    /\b(?:a\/c|a\.?c\.?|acc(?:t)?|account|card)\s*(?:no\.?|number|ending(?:\s+with|\s+in)?)?\s*(?:[xX*#.-]+|\bxx+)?(\d{3,4})\b/i,
+    /\b(?:card|a\/c|a\.?c\.?|acc(?:t)?)\s+ending\s+(?:with\s+|in\s+)?(\d{4})\b/i,
+    /\bending(?:\s+(?:with|in))?\s+(?:[xX*#.-]+)?(\d{3,4})\b/i,
     /\b(?:[xX*]{2,})(\d{3,4})\b/,
   ];
   for (const re of patterns) {
@@ -214,7 +225,7 @@ function extractRef(text: string): string | null {
   }
 
   // 2. Slash-delimited UPI string: `UPI/431299887766/...` or `UPI-431299887766-...`
-  const slashUpi = /\bUPI[/:-](\d{12})\b/i.exec(text);
+  const slashUpi = /\bUPI\/(?:(?:CR|DR|P2M|P2A|P2P)\/)?(\d{12})\b/i.exec(text);
   if (slashUpi) return slashUpi[1];
 
   // 3. Standalone 12-digit number when UPI is mentioned in the SMS
@@ -228,6 +239,13 @@ function extractRef(text: string): string | null {
 
 const NOISE_MERCHANT_TAIL =
   /\s+(?:on\s+\d{1,2}[-/\sA-Za-z]+\d{2,4}.*|via\s+.*|ref\b.*|upi\b.*|avl\b.*|bal\b.*|not\s+you.*|if\s+not.*|call\s+\d+.*|sms\s+block.*)$/i;
+
+/** Keep display labels readable when a bank sends a lower-case VPA handle. */
+function displayMerchant(value: string): string {
+  const cleaned = cleanPayee(value);
+  if (!cleaned || cleaned !== cleaned.toLowerCase()) return cleaned;
+  return cleaned.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+}
 
 function sanitizeMerchantCandidate(raw: string): string | null {
   let s = raw
@@ -252,7 +270,7 @@ function sanitizeMerchantCandidate(raw: string): string | null {
     .replace(/\b(?:credited|debited)\b$/i, '')
     .trim();
 
-  const cleaned = cleanPayee(s);
+  const cleaned = displayMerchant(s);
   if (!cleaned || cleaned.length < 2) return null;
   if (/^(?:upi|imps|neft|rtgs|pos|atm|self|account|a\/c|acct|user|customer|bank|inr|rs)$/i.test(cleaned)) {
     return null;
@@ -268,8 +286,11 @@ function extractMerchant(text: string, vpa: string | null): string | null {
     if (m) return m;
   }
 
-  // 2. Slash-delimited UPI: `UPI/431299887766/MERCHANT` or `UPI/DR/431299887766/MERCHANT/BANK`
-  const upiSlash = /\bUPI\/(?:(?:CR|DR|P2M|P2A|P2P)\/)?(?:\d{9,14}\/)?([A-Za-z][A-Za-z0-9 ._-]{1,35})(?:\/|$)/i.exec(
+  // 2. Slash-delimited UPI: `UPI/431299887766/MERCHANT` or
+  // `UPI/DR/431299887766/MERCHANT/BANK`.  Keep the operation marker and
+  // reference mandatory as a pair, otherwise the optional groups can backtrack
+  // and incorrectly return `P2M` as the merchant.
+  const upiSlash = /\bUPI\/(?:(?:CR|DR|P2M|P2A|P2P)\/\d{9,14}\/|\d{9,14}\/)([A-Za-z][A-Za-z0-9 ._-]{1,35}?)(?=\/|[.;](?:\s|$)|\s+(?:on\s+\d|via\b|ref\b|avl\b|bal\b|not\s+you|if\s+not|call\s+\d)|$)/i.exec(
     text,
   );
   if (upiSlash) {
@@ -301,21 +322,29 @@ function extractMerchant(text: string, vpa: string | null): string | null {
     /\b(?:to|towards)\s+(?:vpa\s+)?([A-Za-z0-9][A-Za-z0-9 &.'@_-]{1,42}?)(?=\s+(?:on\s+\d|via\b|ref\b|upi\b|avl\b|bal\b|from\b)|[.;]|$)/i.exec(
       text,
     );
-  if (toMatch && !/\b(?:your\s+)?(?:a\/c|acct?|account|card|wallet)\b/i.test(toMatch[1])) {
+  if (toMatch && !/\b(?:your\s+)?(?:a\/c|a\.?c\.?|acct?|account|card|wallet)\b/i.test(toMatch[1])) {
     const m = sanitizeMerchantCandidate(toMatch[1]);
     if (m) return m;
   }
 
-  // 6. `from MERCHANT` (when credited/received: `from ROHAN SHARMA`, `by NEFT from ACME CORP`)
+  // 6. `from MERCHANT` (when credited/received: `from ROHAN SHARMA`,
+  // `by NEFT from ACME CORP`).  Match `from` separately before a generic `by`
+  // clause so the latter cannot swallow "NEFT from ACME" as a non-merchant.
   const fromMatch =
-    /\b(?:from|by)\s+(?:vpa\s+)?([A-Za-z0-9][A-Za-z0-9 &.'@_-]{1,42}?)(?=\s+(?:on\s+\d|via\b|ref\b|upi\b|avl\b|bal\b|in\s+your|to\s+your)|[.;]|$)/i.exec(
+    /\bfrom\s+(?:vpa\s+)?([A-Za-z0-9][A-Za-z0-9 &.'@_-]{1,42}?)(?=\s+(?:on\s+\d|via\b|ref\b|upi\b|avl\b|bal\b|in\s+your|to\s+your)|[.;]|$)/i.exec(
       text,
     );
-  if (
-    fromMatch &&
-    !/\b(?:a\/c|acct?|account|card|wallet|bank|neft|imps|rtgs|upi)\b/i.test(fromMatch[1])
-  ) {
+  if (fromMatch && !/\b(?:a\/c|a\.?c\.?|acct?|account|card|wallet|bank|neft|imps|rtgs|upi)\b/i.test(fromMatch[1])) {
     const m = sanitizeMerchantCandidate(fromMatch[1]);
+    if (m) return m;
+  }
+
+  const byMatch =
+    /\bby\s+(?:vpa\s+)?([A-Za-z0-9][A-Za-z0-9 &.'@_-]{1,42}?)(?=\s+(?:on\s+\d|via\b|ref\b|upi\b|avl\b|bal\b|in\s+your|to\s+your)|[.;]|$)/i.exec(
+      text,
+    );
+  if (byMatch && !/\b(?:a\/c|a\.?c\.?|acct?|account|card|wallet|bank|neft|imps|rtgs|upi)\b/i.test(byMatch[1])) {
+    const m = sanitizeMerchantCandidate(byMatch[1]);
     if (m) return m;
   }
 
@@ -330,7 +359,7 @@ function extractMerchant(text: string, vpa: string | null): string | null {
   if (vpa) {
     const prefix = vpa.split('@')[0].replace(/[._-]+/g, ' ').trim();
     if (prefix && !/^\d+$/.test(prefix)) {
-      return cleanPayee(prefix);
+      return displayMerchant(prefix);
     }
   }
 
@@ -341,12 +370,36 @@ function detectAccountHint(text: string, vpa: string | null): SmsAccountHint {
   let institution: string | null = null;
   let type: 'bank' | 'credit_card' | 'wallet' | null = null;
 
+  let earliestInstitutionIndex = Number.POSITIVE_INFINITY;
   for (const inst of INSTITUTIONS) {
-    if (inst.pattern.test(text)) {
+    const index = text.search(inst.pattern);
+    if (index >= 0 && index < earliestInstitutionIndex) {
+      earliestInstitutionIndex = index;
       institution = inst.name;
       if (inst.defaultType) type = inst.defaultType;
-      break;
     }
+  }
+
+  // A few compact SMS templates identify only the VPA handle. This is a
+  // fallback, never allowed to override the bank named in the transaction.
+  if (!institution && vpa) {
+    const handle = vpa.split('@')[1] ?? '';
+    const providers: Array<[RegExp, string]> = [
+      [/hdfc/i, 'HDFC'],
+      [/sbi/i, 'SBI'],
+      [/icici/i, 'ICICI'],
+      [/axis/i, 'Axis'],
+      [/kotak/i, 'Kotak'],
+      [/idfc/i, 'IDFC First'],
+      [/indusind/i, 'IndusInd'],
+      [/yesbank/i, 'Yes Bank'],
+      [/federal/i, 'Federal Bank'],
+      [/canara/i, 'Canara Bank'],
+      [/paytm/i, 'Paytm'],
+      [/phonepe/i, 'PhonePe'],
+    ];
+    const provider = providers.find(([pattern]) => pattern.test(handle));
+    institution = provider?.[1] ?? null;
   }
 
   if (/\b(?:credit\s+card|cc\s+xx|card\s+(?:ending|no\.?|xx|\*)|avl\s*lmt|available\s+limit|spent\s+on\s+.*card)\b/i.test(text)) {
