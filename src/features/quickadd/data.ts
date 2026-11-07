@@ -4,6 +4,7 @@
 import { localDateOf, zonedToUtc } from '@core/dates.ts';
 import { txnDate } from '@core/ledger.ts';
 import { convert } from '@core/money.ts';
+import { applyRules } from '@core/rules.ts';
 import { payeeKey } from '@core/text.ts';
 import type { Transaction, TxnKind } from '@core/types.ts';
 import { patch, patchProfile, put, putAll, remove, rowBase, useDB, type TableName } from '@/data/store';
@@ -134,41 +135,68 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
   const state = useDB.getState();
   const now = opts.now ?? new Date();
   const base = state.profile?.base_currency ?? 'INR';
-  const payee_id = rememberPayee(d, now);
-  const rate = d.currency === base ? 1 : (d.fx_rate ?? 1);
+  const before = opts.editId ? (state.rows.transactions[opts.editId] ?? null) : null;
+  const ruleResult =
+    d.kind === 'transfer'
+      ? null
+      : applyRules(Object.values(state.rows.rules), {
+          kind: d.kind,
+          amount: d.amount,
+          account_id: d.account_id,
+          category_id: d.category_id,
+          mode_id: d.mode_id,
+          payee: d.payee,
+          note: d.note,
+          tags: d.tags,
+          source: before?.source ?? 'manual',
+          needs_review: false,
+          exclude_from_budget: d.exclude_from_budget,
+        });
+  const draft: Draft = ruleResult
+    ? {
+        ...d,
+        category_id: ruleResult.target.category_id ?? null,
+        account_id: ruleResult.target.account_id ?? null,
+        mode_id: ruleResult.target.mode_id ?? null,
+        payee: ruleResult.target.payee ?? d.payee,
+        tags: ruleResult.target.tags ?? d.tags,
+        exclude_from_budget: ruleResult.target.exclude_from_budget ?? d.exclude_from_budget,
+      }
+    : d;
+  const payee_id = rememberPayee(draft, now);
+  const rate = draft.currency === base ? 1 : (draft.fx_rate ?? 1);
   const fields = {
-    kind: d.kind,
-    amount: d.amount,
-    currency: d.currency,
+    kind: draft.kind,
+    amount: draft.amount,
+    currency: draft.currency,
     fx_rate: rate,
-    amount_base: d.currency === base ? d.amount : convert(d.amount, rate, d.currency, base),
-    account_id: d.account_id,
-    to_account_id: d.kind === 'transfer' ? d.to_account_id : null,
+    amount_base: draft.currency === base ? draft.amount : convert(draft.amount, rate, draft.currency, base),
+    account_id: draft.account_id,
+    to_account_id: draft.kind === 'transfer' ? draft.to_account_id : null,
     to_amount: null,
-    category_id: d.kind === 'transfer' ? null : d.category_id,
+    category_id: draft.kind === 'transfer' ? null : draft.category_id,
     payee_id,
-    payee: d.payee.trim() || null,
-    mode_id: d.kind === 'transfer' ? null : d.mode_id,
-    note: d.note.trim() || null,
-    tags: (d.tags ?? []).map((t) => t.trim()).filter(Boolean),
-    status: d.status ?? 'cleared',
-    exclude_from_budget: d.exclude_from_budget,
-    goal_id: d.goal_id ?? null,
-    group_id: d.group_id ?? null,
+    payee: draft.payee.trim() || null,
+    mode_id: draft.kind === 'transfer' ? null : draft.mode_id,
+    note: draft.note.trim() || null,
+    tags: (draft.tags ?? []).map((t) => t.trim()).filter(Boolean),
+    status: draft.status ?? 'cleared',
+    exclude_from_budget: draft.exclude_from_budget,
+    goal_id: draft.goal_id ?? null,
+    group_id: draft.group_id ?? null,
   };
 
-  const before = opts.editId ? (state.rows.transactions[opts.editId] ?? null) : null;
   let txn: Transaction;
   if (before) {
     // Editing keeps the moment unless the date changed, and counts as reviewing an inbox row.
-    const occurred_at = txnDate(before, opts.timeZone) === d.date ? before.occurred_at : occurredAt(d.date, opts.today, opts.timeZone, now);
+    const occurred_at = txnDate(before, opts.timeZone) === draft.date ? before.occurred_at : occurredAt(draft.date, opts.today, opts.timeZone, now);
     txn = { ...before, ...fields, occurred_at, needs_review: false };
   } else {
     txn = {
       ...rowBase(),
       ...fields,
       to_amount: null,
-      occurred_at: occurredAt(d.date, opts.today, opts.timeZone, now),
+      occurred_at: occurredAt(draft.date, opts.today, opts.timeZone, now),
       needs_review: false,
       source: 'manual',
       recurring_id: null,
@@ -184,22 +212,22 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
   const slotKeys: SlotKey[] = [];
   for (const key of SLOT_KEYS) {
     const slot = quickAddSlots[key];
-    const value = d.slots?.[key];
+    const value = draft.slots?.[key];
     if (!slot || value === null || value === undefined) continue;
     slotKeys.push(key);
     if (slot.patchTxn) txn = { ...txn, ...slot.patchTxn(value, txn) };
   }
   for (const key of slotKeys) {
     const slot = quickAddSlots[key]!;
-    if (slot.rows) extra.push(...slot.rows(d.slots![key], txn));
+    if (slot.rows) extra.push(...slot.rows(draft.slots![key], txn));
   }
   const entries: Entries = [['transactions', txn], ...extra];
   putAll(entries);
 
   // Remember the account and mode for next time (expenses only: transfers and income differ).
   const settings = state.profile?.settings ?? {};
-  if (d.kind === 'expense' && (settings.default_account_id !== d.account_id || settings.default_mode_id !== d.mode_id)) {
-    patchProfile({ settings: { ...settings, default_account_id: d.account_id, default_mode_id: d.mode_id } });
+  if (draft.kind === 'expense' && (settings.default_account_id !== draft.account_id || settings.default_mode_id !== draft.mode_id)) {
+    patchProfile({ settings: { ...settings, default_account_id: draft.account_id, default_mode_id: draft.mode_id } });
   }
 
   const rows = state.rows;

@@ -1,9 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import type { Goal, Recurring, Settlement } from '@core/types.ts';
-import { zonedNow } from '@core/dates.ts';
+import type { Account, Budget, Goal, Recurring, Settlement, Transaction } from '@core/types.ts';
+import { periodOf, zonedNow } from '@core/dates.ts';
 import { formatMoney } from '@core/money.ts';
 import { goalProgress } from '@core/goals.ts';
-import { billNotices, goalNotices, iouCandidates, iouNotices, noticeKey, type NoticeOptions } from '@core/notifications.ts';
+import { evaluateBudget } from '@core/budget.ts';
+import { cardCycle } from '@core/creditcard.ts';
+import {
+  billNotices,
+  budgetNotices,
+  captureNotice,
+  captureNotices,
+  cardDueNotices,
+  dailyNudgeNotice,
+  goalNotices,
+  inQuietHours,
+  iouCandidates,
+  iouNotices,
+  lowBalanceNotices,
+  monthlyRecapNotice,
+  noticeKey,
+  quietHoursOf,
+  weeklyDigestNotice,
+  type NoticeOptions,
+} from '@core/notifications.ts';
 
 const money = (m: number, currency: string) => formatMoney(m, { currency });
 const opts: NoticeOptions = { money };
@@ -136,5 +155,220 @@ describe('iouNotices', () => {
     const b = s({ kind: 'borrow', from_person_id: 'rahul', to_person_id: null });
     expect(iouNotices([b], people, new Map([['rahul', -50_000]]), at('2026-11-07'), opts)[0].title).toBe("You said you'd pay Rahul back today");
     expect(iouCandidates([b, s({ due_on: null }), s({ kind: 'settle' })], '2026-11-07')).toEqual([b]);
+  });
+});
+
+describe('quietHours', () => {
+  it('handles overnight and daytime spans and suppresses notices inside quiet hours', () => {
+    const overnight = quietHoursOf({ quiet_hours: true, quiet_start: '22:00', quiet_end: '08:00' });
+    expect(overnight).toEqual({ start: 22 * 60, end: 8 * 60 });
+    expect(inQuietHours(23 * 60, overnight)).toBe(true);
+    expect(inQuietHours(7 * 60 + 59, overnight)).toBe(true);
+    expect(inQuietHours(8 * 60, overnight)).toBe(false);
+    expect(inQuietHours(14 * 60, overnight)).toBe(false);
+
+    const daytime = quietHoursOf({ quiet_hours: { enabled: true, start: '13:00', end: '15:00' } });
+    expect(inQuietHours(14 * 60, daytime)).toBe(true);
+    expect(inQuietHours(15 * 60, daytime)).toBe(false);
+    expect(quietHoursOf({ quiet_hours: false })).toBeNull();
+
+    // Even after reminderAt (09:00), a notice in a daytime quiet window is suppressed.
+    expect(billNotices([rule()], at('2026-11-07', 14 * 60), { ...opts, quietHours: daytime })).toEqual([]);
+  });
+});
+
+describe('budgetNotices', () => {
+  const period = periodOf('2026-11-22', 1);
+  const foodBudget: Budget = {
+    id: 'b-food',
+    user_id: 'u',
+    deleted_at: null,
+    category_id: 'food',
+    amount: 1_500_000, // ₹15,000
+    rollover: false,
+    starts_on: '2026-01-01',
+  };
+  const cats = new Map([['food', 'Food & Dining']]);
+  const evalAt = (spent: number) =>
+    evaluateBudget({
+      budget: foodBudget,
+      overrides: [],
+      type: 'flexible',
+      spentIn: () => spent,
+      period,
+      today: '2026-11-22',
+      startDay: 1,
+    });
+
+  it('alerts at 80% and then 100%, once per period', () => {
+    expect(budgetNotices([evalAt(1_100_000)], cats, period, 'INR', at('2026-11-22'), opts)).toEqual([]);
+
+    const [at80] = budgetNotices([evalAt(1_240_000)], cats, period, 'INR', at('2026-11-22'), opts);
+    expect(at80).toMatchObject({
+      key: 'budget:b-food:2026-11-01:80',
+      kind: 'budget',
+      title: 'Food & Dining is at 80%',
+      body: 'Food & Dining is at ₹12,400 of ₹15,000, with 9 days left.',
+      url: '/budgets',
+    });
+
+    // Once 80 is in sent, another tick at 85% sends nothing.
+    expect(
+      budgetNotices([evalAt(1_275_000)], cats, period, 'INR', at('2026-11-22'), {
+        ...opts,
+        sent: new Set([at80.key]),
+      }),
+    ).toEqual([]);
+
+    // Crossing 100% after 80% sends the 100% alert.
+    const [at100] = budgetNotices([evalAt(1_550_000)], cats, period, 'INR', at('2026-11-22'), {
+      ...opts,
+      sent: new Set([at80.key]),
+    });
+    expect(at100).toMatchObject({
+      key: 'budget:b-food:2026-11-01:100',
+      title: 'Food & Dining is over by ₹500',
+    });
+
+    // Jumping straight from 0 to 100% sends only the 100% alert.
+    const [jump100] = budgetNotices([evalAt(1_500_000)], cats, period, 'INR', at('2026-11-22'), opts);
+    expect(jump100.key).toBe('budget:b-food:2026-11-01:100');
+    expect(jump100.title).toBe('Food & Dining is at its limit');
+  });
+});
+
+describe('lowBalanceNotices & cardDueNotices', () => {
+  const acc = (o: Partial<Account> = {}): Account => ({
+    id: 'hdfc',
+    user_id: 'u',
+    deleted_at: null,
+    name: 'HDFC Savings',
+    type: 'bank',
+    currency: 'INR',
+    opening_balance: 500_000,
+    opening_date: '2026-01-01',
+    credit_limit: null,
+    statement_day: null,
+    due_day: null,
+    institution: null,
+    last4: null,
+    color: 'blue',
+    icon: 'bank',
+    default_mode_id: null,
+    include_in_net_worth: true,
+    archived: false,
+    position: 0,
+    note: null,
+    ...o,
+  });
+
+  it('alerts when a spending account drops below the threshold', () => {
+    const a = acc();
+    const card = acc({ id: 'cc', type: 'credit_card', opening_balance: -200_000 });
+    const list = lowBalanceNotices(
+      [a, card],
+      new Map([
+        ['hdfc', 65_000],
+        ['cc', -200_000],
+      ]),
+      at('2026-11-07'),
+      { ...opts, threshold: 100_000 },
+    );
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      key: 'low_balance:hdfc:2026-11-07',
+      title: 'HDFC Savings is down to ₹650',
+      body: 'Below your ₹1,000 low-balance mark.',
+    });
+  });
+
+  it('reminds before a credit-card statement due date via cardCycle', () => {
+    const card = acc({
+      id: 'icici-cc',
+      name: 'ICICI Amazon Pay',
+      type: 'credit_card',
+      opening_balance: -450_000,
+      opening_date: '2026-10-01',
+      statement_day: 20,
+      due_day: 8,
+      credit_limit: 10_000_000,
+    });
+    const cycle = cardCycle(card, [], '2026-11-06', 'Asia/Kolkata');
+    const list = cardDueNotices([card], new Map([['icici-cc', cycle]]), at('2026-11-06'), opts);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      key: 'card_due:icici-cc:2026-11-08',
+      title: 'ICICI Amazon Pay bill is due in 2 days',
+    });
+    expect(list[0].body).toContain('₹4,500');
+  });
+});
+
+describe('dailyNudgeNotice, weeklyDigestNotice, monthlyRecapNotice & captureNotice', () => {
+  it('sends the daily nudge at 21:00 only when nothing was logged today', () => {
+    expect(dailyNudgeNotice(true, at('2026-11-07', 21 * 60 + 5), opts)).toEqual([]);
+    expect(dailyNudgeNotice(false, at('2026-11-07', 20 * 60 + 59), opts)).toEqual([]);
+    const [nudge] = dailyNudgeNotice(false, at('2026-11-07', 21 * 60), opts);
+    expect(nudge).toMatchObject({
+      key: 'daily_nudge:self:2026-11-07',
+      title: 'Anything to log today?',
+      url: '/?quickadd=1',
+    });
+  });
+
+  it('sends the weekly digest on Sunday only', () => {
+    const summary = {
+      weekStart: '2026-11-02',
+      weekEnd: '2026-11-08',
+      spent: 420_000,
+      count: 9,
+      topCategory: { name: 'Groceries', amount: 180_000 },
+      currency: 'INR',
+    };
+    expect(weeklyDigestNotice(summary, { date: '2026-11-07', minutes: 600, weekday: 6 }, opts)).toEqual([]);
+    const [digest] = weeklyDigestNotice(summary, { date: '2026-11-08', minutes: 600, weekday: 7 }, opts);
+    expect(digest).toMatchObject({
+      key: 'weekly_digest:self:2026-11-08',
+      title: '₹4,200 spent this week',
+    });
+    expect(digest.body).toContain('most in Groceries (₹1,800)');
+  });
+
+  it('sends the monthly recap on the first day of the new budget period', () => {
+    const prev = periodOf('2026-10-15', 1);
+    const recap = { period: prev, spent: 3_200_000, income: 8_000_000, count: 42, currency: 'INR' };
+    expect(monthlyRecapNotice(recap, '2026-11-01', at('2026-11-02'), opts)).toEqual([]);
+    const [m] = monthlyRecapNotice(recap, '2026-11-01', at('2026-11-01'), opts);
+    expect(m).toMatchObject({
+      key: 'monthly_recap:self:2026-10',
+      title: 'October recap: ₹32,000 spent',
+    });
+    expect(m.body).toContain('₹80,000 came in');
+  });
+
+  it('confirms SMS and Shortcut captures unless captures are switched off or in quiet hours', () => {
+    const txn: Pick<Transaction, 'id' | 'kind' | 'amount' | 'currency' | 'payee' | 'source' | 'deleted_at' | 'category_id'> = {
+      id: 't1',
+      kind: 'expense',
+      amount: 34_000,
+      currency: 'INR',
+      payee: 'Swiggy',
+      source: 'shortcut',
+      deleted_at: null,
+      category_id: 'food',
+    };
+    const n = captureNotice(txn, 'Food & Dining', at('2026-11-07', 13 * 60), opts);
+    expect(n).toMatchObject({
+      key: 'capture:t1:created',
+      title: 'Logged ₹340 at Swiggy',
+      body: 'Food & Dining · Tap to check or change it.',
+      url: '/activity?txn=t1',
+    });
+    expect(
+      captureNotices([txn], new Map([['food', 'Food & Dining']]), at('2026-11-07', 13 * 60), {
+        ...opts,
+        enabled: { captures: false },
+      }),
+    ).toEqual([]);
   });
 });

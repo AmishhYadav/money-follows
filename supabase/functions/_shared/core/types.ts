@@ -168,7 +168,10 @@ export interface Payee extends RowBase {
 // ─── transactions ───────────────────────────────────────────────────────────
 
 export type TxnKind = 'expense' | 'income' | 'transfer' | 'adjustment';
+/** Kinds that can be created by capture, imports, connector tools or categorisation rules. */
+export type TransactionKind = Exclude<TxnKind, 'adjustment'>;
 export type TxnSource = 'manual' | 'shortcut' | 'sms' | 'import' | 'claude' | 'recurring';
+export type TransactionSource = TxnSource;
 
 export interface Transaction extends RowBase {
   kind: TxnKind;
