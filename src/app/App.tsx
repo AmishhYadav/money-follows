@@ -11,6 +11,7 @@ import { ToastHost, toast } from '@/ui/Toast';
 import { Button } from '@/ui/Button';
 import { BrandMark } from './Brand';
 import { QuickAddHost } from '@/features/quickadd/QuickAddHost';
+import { LockGate } from '@/features/lock/LockGate';
 import { appRoutes, loaders } from './routes';
 
 // First-run screens: a signed-in owner never downloads them. The gate shows the Splash meanwhile.
@@ -123,10 +124,17 @@ function Root() {
     shell = true;
   }
 
+  const gatedBody = shell ? (
+    <LockGate>
+      {body}
+      <ToastHost shell />
+    </LockGate>
+  ) : body;
+
   return (
     <DerivedProvider>
-      <Suspense fallback={<Splash />}>{body}</Suspense>
-      <ToastHost shell={shell} />
+      <Suspense fallback={<Splash />}>{gatedBody}</Suspense>
+      {!shell ? <ToastHost shell={false} /> : null}
     </DerivedProvider>
   );
 }

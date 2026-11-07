@@ -11,6 +11,7 @@ import { ArrowsDownUp, CaretDown, DotsThreeCircle, Star, X } from '@phosphor-ico
 import { displayExpr, evaluate, exprFromMinor, hasOperator, pressKey, type Key } from '@core/calc.ts';
 import { localMinutesOf, weekdayOf } from '@core/dates.ts';
 import { payeeKey } from '@core/text.ts';
+import { convert, formatMoney } from '@core/money.ts';
 import { suggestCategories, type HistoryItem } from '@core/predict.ts';
 import type { Category, Template, TxnKind } from '@core/types.ts';
 import { useDB } from '@/data/store';
@@ -28,7 +29,8 @@ import { draftFromPrefill, saveDraft, slotProblem, undoSaved, type Draft } from 
 import { quickAddSlots, SLOT_KEYS, type SlotKey, type SlotValues } from './slots';
 import { Keypad } from './Keypad';
 import { CategoryPicker } from './CategoryPicker';
-import { AccountChip, AccountSheet, Chip, DateChip, ModeChip } from './Chips';
+import { AccountChip, AccountSheet, Chip, CurrencyChip, DateChip, ModeChip } from './Chips';
+import { useFxRate } from '@/features/settings/fx';
 import { ReceiptsField, TagsField, type PendingReceipt } from './MoreFields';
 import { attachReceipt } from './receipts';
 import { prefillFromTemplate, removeTemplate, saveTemplate, templateName, useTemplates } from './templates';
@@ -88,6 +90,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
       timeZone: tz,
       baseCurrency: fmt.currency,
       txns,
+      travelCurrency: settings?.travel_currency,
       defaults: { accountId, toAccountId: accounts.find((a) => a.id !== accountId)?.id ?? null, modeId },
     });
     return { draft, editing: !!(prefill?.editId && txns[prefill.editId]), source: sourceOf(prefill, txns) };
@@ -100,6 +103,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
   const [toAccountId, setToAccountId] = useState<string | null>(start.to_account_id);
   const [modeId, setModeId] = useState<string | null>(start.mode_id);
   const [date, setDate] = useState(start.date);
+  const [currency, setCurrency] = useState(start.currency);
   const [payee, setPayee] = useState(start.payee);
   const [note, setNote] = useState(start.note);
   const [tags, setTags] = useState<string[]>(start.tags ?? []);
@@ -131,7 +135,9 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
   const morePanel = useRef<HTMLDivElement>(null);
   const press = useRef<{ timer: number; long: boolean } | null>(null);
 
-  const amount = evaluate(expr, start.currency);
+  const fx = useFxRate(currency, date, fmt.currency);
+  const amount = evaluate(expr, currency);
+  const fxRate = editing && currency === start.currency && date === start.date ? start.fx_rate ?? fx.rate ?? undefined : fx.rate ?? undefined;
   const account = accounts.find((a) => a.id === accountId);
   const toAccount = accounts.find((a) => a.id === toAccountId);
   const predicted = usePredicted(kind, categories, payee);
@@ -139,8 +145,8 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
   const draft: Draft = {
     kind,
     amount: amount ?? 0,
-    currency: start.currency,
-    fx_rate: start.fx_rate,
+    currency,
+    fx_rate: fxRate,
     category_id: categoryId,
     account_id: accountId,
     to_account_id: toAccountId,
@@ -190,7 +196,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
   const press1 = (k: Key) => {
     haptic();
     setNudge(null);
-    setExpr((e) => pressKey(e, k, start.currency));
+    setExpr((e) => pressKey(e, k, currency));
   };
 
   const applyTemplate = (t: Template) => {
@@ -244,14 +250,15 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
     }
     const cat = categoryId ? catMap.get(categoryId) : undefined;
     const sign = kind === 'income' ? '+' : kind === 'expense' ? '−' : '';
-    const label = `${sign}${money(amount)}${cat ? ` · ${cat.name}` : ''}`;
+    const amountLabel = formatMoney(amount, { currency, format: fmt.format });
+    const label = `${sign}${amountLabel}${cat ? ` · ${cat.name}` : ''}`;
     if (editing) {
       closeQuickAdd();
       markFresh(txn.id);
       toast('Saved', { action: { label: 'Undo', run: () => undoSaved(saved) } });
       return;
     }
-    toast(kind === 'transfer' ? `Moved ${money(amount)}` : `Added ${money(amount)}${cat ? ` · ${cat.name}` : ''}`, {
+    toast(kind === 'transfer' ? `Moved ${amountLabel}` : `Added ${amountLabel}${cat ? ` · ${cat.name}` : ''}`, {
       action: { label: 'Undo', run: () => undoSaved(saved) },
     });
     if (another) {
@@ -316,7 +323,9 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
   }, []);
 
   const exprText = expr ? displayExpr(expr, fmt.format) : '0';
-  const symbol = money(0).replace(/[\d.,\s]/g, '');
+  const symbol = formatMoney(0, { currency, format: fmt.format }).replace(/[\d.,\s]/g, '');
+  const amountLabel = amount ? formatMoney(amount, { currency, format: fmt.format }) : '';
+  const convertedAmount = amount && fxRate ? convert(amount, fxRate, currency, fmt.currency) : 0;
   const wantedKind = kind === 'income' ? 'income' : 'expense';
   const split = quickAddSlots.split;
 
@@ -331,6 +340,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
             value={kind}
             onChange={(v) => {
               setKind(v);
+              if (v === 'transfer') setCurrency(account?.currency ?? fmt.currency);
               setCategoryId(null);
               picked.current = false;
               setNudge(null);
@@ -354,13 +364,13 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
             className={`num-display truncate leading-none ${expr ? (kind === 'income' ? 'text-income' : 'text-ink') : 'text-ink-3'}`}
             style={{ fontSize: exprText.length > 12 ? '2.25rem' : exprText.length > 8 ? '2.9rem' : '3.6rem' }}
             aria-live="polite"
-            aria-label={amount ? money(amount) : 'Amount, empty'}
+            aria-label={amount ? amountLabel : 'Amount, empty'}
           >
             <span className="mr-[0.04em] inline-block align-[0.36em] text-[0.5em] font-semibold">{symbol}</span>
             {exprText}
           </p>
           <p className="mt-1 h-5 text-subhead text-ink-2" role={nudge === 'amount' ? 'alert' : undefined}>
-            {hasOperator(expr) && amount ? `= ${money(amount)}` : nudge === 'amount' ? 'Enter an amount' : ''}
+            {hasOperator(expr) && amount ? `= ${amountLabel}` : nudge === 'amount' ? 'Enter an amount' : amount && currency !== fmt.currency ? `≈ ${money(convertedAmount)}${fxRate ? ` · 1 ${currency} = ${Number(fxRate.toFixed(4))} ${fmt.currency}` : ''}` : ''}
           </p>
         </div>
 
@@ -421,6 +431,8 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
                     haptic();
                     setAccountId(toAccountId);
                     setToAccountId(accountId);
+                    const nextAccount = accounts.find((a) => a.id === toAccountId);
+                    if (nextAccount) setCurrency(nextAccount.currency);
                   }}
                   className="glass-static absolute top-1/2 right-4 grid size-8 -translate-y-1/2 place-items-center rounded-full text-ink-2 before:absolute before:-inset-2"
                 >
@@ -524,6 +536,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
             if (dm) setModeId(dm);
           }} /> : null}
           {kind === 'expense' ? <ModeChip value={modeId} onChange={setModeId} /> : null}
+          {kind !== 'transfer' ? <CurrencyChip value={currency} onChange={setCurrency} /> : null}
           <DateChip value={date} today={today} onChange={setDate} />
           {kind !== 'transfer' ? (
             <Chip
@@ -578,7 +591,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
           onContextMenu={(e) => e.preventDefault()}
           aria-description={editing ? undefined : 'Hold to save and add another'}
         >
-          {editing ? 'Save changes' : amount ? `Save ${money(amount)}` : 'Save'}
+          {editing ? 'Save changes' : amount ? `Save ${amountLabel}` : 'Save'}
         </button>
       </div>
 
@@ -589,7 +602,10 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
         exclude={picker === 'to' ? accountId : toAccountId}
         onPick={(id) => {
           if (picker === 'to') setToAccountId(id);
-          else setAccountId(id);
+          else {
+            setAccountId(id);
+            if (kind === 'transfer') setCurrency(accounts.find((a) => a.id === id)?.currency ?? fmt.currency);
+          }
         }}
       />
       <ActionSheet
