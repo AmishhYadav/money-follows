@@ -23,7 +23,7 @@ import {
   createConnector,
   formatRelativeUsed,
   listConnectors,
-  openClaude,
+  launchClaudePrompt,
   revokeConnectors,
   type ConnectorRow,
 } from './data';
@@ -297,9 +297,7 @@ export function ClaudeScreen() {
             title={`“${item.label}”`}
             accessory={<ArrowUpRight size={16} weight="bold" className="text-ink-3" aria-hidden />}
             onClick={() => {
-              haptic('tick');
-              openClaude(item.prompt);
-              toast('Opened in Claude');
+              void launchClaudePrompt(item.prompt);
             }}
           />
         ))}

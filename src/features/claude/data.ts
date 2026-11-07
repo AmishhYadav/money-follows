@@ -31,6 +31,31 @@ export {
   type ConnectorRow,
 };
 
+/** Launch the prompt and report only copy results the browser confirmed. */
+export async function launchClaudePrompt(
+  prompt: string,
+  options: { needsAttachment?: boolean } = {},
+): Promise<{ launchRequested: boolean; copied: boolean }> {
+  haptic('tick');
+  const attempt = openClaude(prompt);
+  const copied = await attempt.copied;
+  if (copied) {
+    toast(
+      options.needsAttachment
+        ? "Prompt copied. If Claude didn't open, paste it into a new chat, then attach your file or photo."
+        : "Prompt copied. If Claude didn't open, paste it into a new Claude chat.",
+    );
+  } else {
+    toast(
+      attempt.launchRequested
+        ? 'Claude launch attempted, but the prompt could not be copied. Open Claude and enter it manually.'
+        : 'Claude could not be opened or the prompt copied. Open Claude and enter it manually.',
+      { tone: 'error' },
+    );
+  }
+  return { launchRequested: attempt.launchRequested, copied };
+}
+
 /**
  * Pure sort for Claude notes (`insights` rows):
  * Live rows only (`deleted_at === null`), pinned first, then newest (`created_at` / `period_end`) first.

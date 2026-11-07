@@ -16,3 +16,18 @@ export function privateMoneyText(
 export function spokenAmountText(amount: number, currency: Currency | string, hidden: boolean): string {
   return hidden ? 'Amount hidden' : spokenMoney(amount, currency);
 }
+
+/** Quick Add keeps the entered expression private, including while it is only partially valid. */
+export function privateExpressionText(expression: string, hasExpression: boolean, hidden: boolean): string {
+  return hidden && hasExpression ? '••••' : expression;
+}
+
+export function quickAddSpokenAmount(
+  amount: number,
+  currency: Currency | string,
+  hidden: boolean,
+  hasExpression: boolean,
+): string {
+  if (amount) return spokenAmountText(amount, currency, hidden);
+  return hidden && hasExpression ? 'Amount hidden' : 'Amount, empty';
+}

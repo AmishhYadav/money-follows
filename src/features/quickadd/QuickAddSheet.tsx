@@ -33,7 +33,7 @@ import { Keypad } from './Keypad';
 import { CategoryPicker } from './CategoryPicker';
 import { AccountChip, AccountSheet, Chip, CurrencyChip, DateChip, ModeChip } from './Chips';
 import { useFxRate } from '@/features/settings/fx';
-import { privateMoneyText, spokenAmountText } from '@/features/settings/privacy';
+import { privateExpressionText, privateMoneyText, quickAddSpokenAmount } from '@/features/settings/privacy';
 import { ReceiptsField, TagsField, type PendingReceipt } from './MoreFields';
 import { attachReceipt } from './receipts';
 import { prefillFromTemplate, removeTemplate, saveTemplate, templateName, useTemplates } from './templates';
@@ -358,12 +358,8 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
   const exprText = expr ? displayExpr(expr, fmt.format) : '0';
   const symbol = formatMoney(0, { currency, format: fmt.format }).replace(/[\d.,\s]/g, '');
   const amountLabel = amount ? privateMoneyText(amount, currency, fmt.format, hideAmounts) : '';
-  const displayedAmount = hideAmounts && expr ? '••••' : exprText;
-  const spokenAmount = amount
-    ? spokenAmountText(amount, currency, hideAmounts)
-    : hideAmounts && expr
-      ? 'Amount hidden'
-      : 'Amount, empty';
+  const displayedAmount = privateExpressionText(exprText, Boolean(expr), hideAmounts);
+  const spokenAmount = quickAddSpokenAmount(amount, currency, hideAmounts, Boolean(expr));
   const convertedAmount = amount && fxRate ? convert(amount, fxRate, currency, fmt.currency) : 0;
   const wantedKind = kind === 'income' ? 'income' : 'expense';
   const split = quickAddSlots.split;

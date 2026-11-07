@@ -24,6 +24,29 @@ export interface DataCounts {
   totalLive: number;
 }
 
+/** Erase cloud rows only after the server has authenticated and completed the request. */
+export async function deleteCloudData(
+  token: string | null | undefined,
+  apiUrl: string,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  if (!token) throw new Error('Your session could not be verified. Sign in again before deleting cloud data.');
+  if (!apiUrl) throw new Error('Cloud data deletion is unavailable right now. Try again when you are online.');
+
+  const res = await fetcher(`${apiUrl}/account`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ confirm: 'DELETE', scope: 'data' }),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || 'Could not wipe cloud data.');
+  }
+}
+
 export function computeDataCounts(state: Pick<DBState, 'rows'>): DataCounts {
   const rows = state.rows;
   const liveCount = (table: keyof DBState['rows']) =>
@@ -79,20 +102,7 @@ export function DataSettings() {
     try {
       const { data: sessionData } = await supabase.auth.getSession();
       const token = sessionData.session?.access_token;
-      if (token && API_URL) {
-        const res = await fetch(`${API_URL}/account`, {
-          method: 'DELETE',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ confirm: 'DELETE', scope: 'data' }),
-        });
-        if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as { error?: string };
-          throw new Error(body.error || 'Could not wipe cloud data.');
-        }
-      }
+      await deleteCloudData(token, API_URL);
 
       useDB.setState((s) => ({
         rows: emptyRows(),

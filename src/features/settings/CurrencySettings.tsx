@@ -3,7 +3,7 @@ import { Check } from '@phosphor-icons/react';
 import { parseAmount } from '@core/money.ts';
 import type { Currency } from '@core/types.ts';
 import { useBaseCurrency, useProfile } from '@/data/hooks';
-import { patchProfile } from '@/data/store';
+import { patchProfile, useDB } from '@/data/store';
 import { haptic } from '@/lib/haptics';
 import { Amount } from '@/ui/Amount';
 import { Button } from '@/ui/Button';
@@ -14,6 +14,7 @@ import { Sheet } from '@/ui/Sheet';
 import { toast } from '@/ui/Toast';
 import {
   COMMON_CURRENCIES,
+  canChangeBaseCurrency,
   convertCurrencyMinor,
   getCachedFxRows,
   lookupFallbackRate,
@@ -23,7 +24,14 @@ import {
 
 export function CurrencySettings() {
   const profile = useProfile();
+  const rows = useDB((s) => s.rows);
   const base = useBaseCurrency().toUpperCase();
+  const hasUnconvertedHistory =
+    Object.keys(rows.transactions).length > 0 ||
+    Object.keys(rows.budgets).length > 0 ||
+    Object.keys(rows.budget_overrides).length > 0 ||
+    Object.keys(rows.templates).length > 0 ||
+    Object.keys(rows.net_worth_snapshots).length > 0;
   const travelCurrency = profile?.settings?.travel_currency
     ? String(profile.settings.travel_currency).toUpperCase()
     : null;
@@ -41,6 +49,11 @@ export function CurrencySettings() {
   const onSelectCurrency = (code: Currency) => {
     haptic('tick');
     if (pickerMode === 'base') {
+      if (!canChangeBaseCurrency(base, code, hasUnconvertedHistory)) {
+        setPickerMode(null);
+        toast('Base currency is locked because existing money records do not store their original base currency. Keep this base to preserve historical totals.', { tone: 'error' });
+        return;
+      }
       patchProfile({
         base_currency: code,
         settings: {
@@ -111,13 +124,18 @@ export function CurrencySettings() {
     >
       <Section
         title="Base currency"
-        footer="Every budget, net-worth total and report is kept in your base currency. Foreign entries store both their original currency and converted base amount."
+        footer={
+          hasUnconvertedHistory
+            ? 'Base currency is locked after money records are saved because older entries do not retain the base currency used for their totals. Keeping this base preserves historical reports.'
+            : 'Every budget, net-worth total and report is kept in your base currency. Foreign entries store both their original currency and converted base amount.'
+        }
       >
         <Row
           title="Base currency"
           subtitle={COMMON_CURRENCIES.find((c) => c.code === base)?.name ?? base}
           detail={base}
           chevron
+          disabled={hasUnconvertedHistory}
           onClick={() => {
             haptic('tick');
             setPickerMode('base');
@@ -247,6 +265,7 @@ export function CurrencySettings() {
                     </span>
                   ) : null
                 }
+                disabled={pickerMode === 'base' && !canChangeBaseCurrency(base, c.code, hasUnconvertedHistory)}
                 onClick={() => onSelectCurrency(c.code)}
               />
             );

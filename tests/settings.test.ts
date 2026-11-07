@@ -1,11 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   convertCurrencyMinor,
+  canChangeBaseCurrency,
   type FxRow,
   lookupFallbackRate,
   lookupFxRate,
 } from '../src/features/settings/fx';
-import { computeDataCounts } from '../src/features/settings/DataSettings';
+import {
+  privateExpressionText,
+  privateMoneyText,
+  quickAddSpokenAmount,
+  spokenAmountText,
+} from '../src/features/settings/privacy';
+import { computeDataCounts, deleteCloudData } from '../src/features/settings/DataSettings';
 import { emptyRows } from '../src/data/store';
 
 vi.mock('../supabase/functions/_shared/server.ts', () => ({
@@ -112,6 +119,25 @@ describe('FX rate lookup and conversion', () => {
   });
 });
 
+describe('amount privacy and base-currency safety', () => {
+  it('masks Quick Add plain-text amounts and accessibility labels when privacy is enabled', () => {
+    expect(privateMoneyText(42_500, 'INR', 'indian', true)).toBe('₹••••');
+    expect(spokenAmountText(42_500, 'INR', true)).toBe('Amount hidden');
+    expect(privateExpressionText('₹42,500', true, true)).toBe('••••');
+    expect(privateExpressionText('₹42,500', true, false)).toBe('₹42,500');
+    expect(quickAddSpokenAmount(42_500, 'INR', true, true)).toBe('Amount hidden');
+    expect(quickAddSpokenAmount(0, 'INR', true, true)).toBe('Amount hidden');
+    expect(privateMoneyText(42_500, 'INR', 'indian', false)).toContain('42,500');
+    expect(spokenAmountText(42_500, 'INR', false)).not.toBe('Amount hidden');
+  });
+
+  it('allows changing base only when no unconverted base-denominated history exists', () => {
+    expect(canChangeBaseCurrency('INR', 'INR', true)).toBe(true);
+    expect(canChangeBaseCurrency('INR', 'USD', false)).toBe(true);
+    expect(canChangeBaseCurrency('INR', 'USD', true)).toBe(false);
+  });
+});
+
 describe('computeDataCounts', () => {
   it('separates live rows from Recently deleted rows across synced tables', () => {
     const rows = emptyRows();
@@ -128,6 +154,16 @@ describe('computeDataCounts', () => {
     expect(counts.transactions).toBe(2);
     expect(counts.recentlyDeleted).toBe(1);
     expect(counts.totalLive).toBe(3);
+  });
+});
+
+describe('cloud data deletion', () => {
+  it('fails visibly before clearing local state when there is no session token', async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    await expect(deleteCloudData(null, 'https://api.example.test', fetcher)).rejects.toThrow(
+      'Your session could not be verified. Sign in again before deleting cloud data.',
+    );
+    expect(fetcher).not.toHaveBeenCalled();
   });
 });
 

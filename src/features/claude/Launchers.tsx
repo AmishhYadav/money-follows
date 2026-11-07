@@ -10,10 +10,8 @@ import {
   Tray,
   UsersThree,
 } from '@phosphor-icons/react';
-import { haptic } from '@/lib/haptics';
 import { Row, Section } from '@/ui/List';
-import { toast } from '@/ui/Toast';
-import { openClaude, usePromptContext } from './data';
+import { launchClaudePrompt, usePromptContext } from './data';
 import { LAUNCHERS, type LauncherId, type LauncherSpec } from './prompts';
 
 function launcherGlyph(id: LauncherId): ReactNode {
@@ -34,13 +32,7 @@ function launcherGlyph(id: LauncherId): ReactNode {
 }
 
 export function launchInClaude(spec: LauncherSpec, prompt: string) {
-  haptic('tick');
-  openClaude(prompt);
-  toast(
-    spec.needsAttachment
-      ? 'Prompt copied — attach your file or photo in Claude'
-      : 'Opened in Claude (prompt also copied)',
-  );
+  void launchClaudePrompt(prompt, { needsAttachment: spec.needsAttachment });
 }
 
 export function Launchers({

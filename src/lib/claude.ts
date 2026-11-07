@@ -4,6 +4,7 @@
 import { API_URL } from '@/config';
 import { supabase } from '@/data/supabase';
 import { useDB } from '@/data/store';
+import { copyText } from '@/lib/device';
 import { deviceLabel } from './platform';
 
 export const CLAUDE_CONNECTORS_URL = 'https://claude.ai/settings/connectors';
@@ -66,11 +67,42 @@ export async function revokeConnectors(): Promise<void> {
   if (error) throw error;
 }
 
+export interface ClaudeLaunchAttempt {
+  /** Whether the browser accepted the window.open call (popup blocking may still occur). */
+  launchRequested: boolean;
+  /** Resolves false when clipboard and fallback copy both fail. */
+  copied: Promise<boolean>;
+}
+
 /**
- * Copy the prompt and open Claude with it pre-filled. Both calls run in the
- * same tick so Safari keeps the tap's user activation for each.
+ * Start clipboard copy and open Claude during the same user gesture. The copy
+ * helper has a textarea fallback; callers must use its result for feedback.
  */
-export function openClaude(prompt: string) {
-  void navigator.clipboard?.writeText(prompt).catch(() => {});
-  window.open(`https://claude.ai/new?q=${encodeURIComponent(prompt)}`, '_blank', 'noopener');
+export function openClaude(
+  prompt: string,
+  deps: {
+    copy?: (value: string) => Promise<boolean>;
+    open?: (url: string, target: string, features: string) => unknown;
+  } = {},
+): ClaudeLaunchAttempt {
+  let copied: Promise<boolean>;
+  try {
+    copied = (deps.copy ?? copyText)(prompt).then((ok) => Boolean(ok), () => false);
+  } catch {
+    copied = Promise.resolve(false);
+  }
+
+  let launchRequested = false;
+  try {
+    (deps.open ?? ((url, target, features) => window.open(url, target, features)))(
+      `https://claude.ai/new?q=${encodeURIComponent(prompt)}`,
+      '_blank',
+      'noopener',
+    );
+    launchRequested = true;
+  } catch {
+    // The copy result remains useful if a browser or test environment has no window.
+  }
+
+  return { launchRequested, copied };
 }
