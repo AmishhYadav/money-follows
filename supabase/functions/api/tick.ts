@@ -1,15 +1,28 @@
-// Runs every minute (pg_cron → pg_net, see the tick migration). Works out which
-// notifications are due for each user with a subscribed device and sends each one once.
+// Runs every minute (pg_cron → pg_net, see the tick migration). Two jobs:
 //
-// Adding a notification kind (budget alerts, bills due, IOU reminders): write a
-// NotificationKind and add it to NOTIFICATION_KINDS. A kind only decides what is due right
-// now and gives each message a stable key; claiming the key, sending and pruning dead
-// devices happen here for all kinds.
+// 1. Recurring auto-post. Rules with auto_post on record each occurrence as a transaction at the
+//    owner's reminder time (profile.settings.reminder_time, default 09:00, in their timezone).
+//    Idempotent twice over: the transaction carries dedupe_key 'recurring:<id>:<date>' (a unique
+//    index, so a second insert is rejected and treated as done), and next_due only moves forward
+//    with a compare-and-set on its old value, so overlapping or repeated ticks never post twice
+//    and a crash between the two steps heals on the next tick.
+//
+// 2. Notifications. For each user with a subscribed device, works out which notifications are
+//    due and sends each one once. Adding a kind (budget alerts, low balance, digests): write a
+//    NotificationKind and add it to NOTIFICATION_KINDS. A kind only decides what is due right
+//    now and gives each message a stable key; claiming the key, sending and pruning dead devices
+//    happen here for all kinds.
 
 import { adminClient, json, safeEqual, secret, serverError, vapidKeys, type Admin } from '../_shared/server.ts';
 import { sendPush, type PushTarget } from '../_shared/webpush.ts';
 import { APP_URL } from '../_shared/config.ts';
-import { zonedNow, type ZonedNow } from '../_shared/core/dates.ts';
+import { addDays, clock, fromUtc, isValidTimeZone, normalizeTime, minutes, zonedNow, zonedToUtc, type ZonedNow } from '../_shared/core/dates.ts';
+import { formatMoney, moneyParts } from '../_shared/core/money.ts';
+import { autoPostPlan, postingFor } from '../_shared/core/recurrence.ts';
+import { goalProgress } from '../_shared/core/goals.ts';
+import { billNotices, DEFAULT_REMIND_AT, goalNotices, GOAL_REMIND_DAYS, iouCandidates, iouNotices, type Notice, type NoticeOptions } from '../_shared/core/notifications.ts';
+import { personBalances } from '../_shared/core/people.ts';
+import type { Goal, GoalMove, NumberFormat, Recurring, Settlement, Share, Transaction } from '../_shared/core/types.ts';
 
 /** The slice of a user's profile a notification kind may rely on. */
 export interface TickProfile {
@@ -18,6 +31,7 @@ export interface TickProfile {
   timezone: string;
   base_currency: string;
   month_start_day: number;
+  number_format?: NumberFormat;
   settings: Record<string, unknown>;
 }
 
@@ -54,8 +68,220 @@ export interface DueNotification {
 /** Decides what is due for one user right now. Must be pure of side effects except reads. */
 export type NotificationKind = (ctx: TickContext) => Promise<DueNotification[]>;
 
-/** Waves C (budgets), E (bills) and I (IOUs) register their kinds here. */
-export const NOTIFICATION_KINDS: NotificationKind[] = [];
+// ─── settings the owner controls ────────────────────────────────────────────
+
+const zoneOf = (p: Pick<TickProfile, 'timezone'>) => (p.timezone && isValidTimeZone(p.timezone) ? p.timezone : 'Asia/Kolkata');
+
+/** profile.settings.reminder_time ('HH:MM'): when reminders go out and auto-post rules record. */
+export function remindAt(settings: Record<string, unknown>): number {
+  const t = settings.reminder_time;
+  if (typeof t !== 'string') return DEFAULT_REMIND_AT;
+  try {
+    return minutes(normalizeTime(t));
+  } catch {
+    return DEFAULT_REMIND_AT;
+  }
+}
+
+function noticeOptions(ctx: Pick<TickContext, 'profile'>): NoticeOptions {
+  const s = ctx.profile.settings ?? {};
+  // Lock screens are public: the owner can keep amounts out of notifications.
+  const hide = s.hide_amounts_in_notifications === true;
+  const format = ctx.profile.number_format ?? 'indian';
+  return {
+    remindAt: remindAt(s),
+    enabled: (s.notify ?? {}) as NoticeOptions['enabled'],
+    money: (minor, currency) => (hide ? `${moneyParts(0, { currency, format }).symbol}••••` : formatMoney(minor, { currency, format })),
+  };
+}
+
+const asDue = (n: Notice): DueNotification => ({ key: n.key, title: n.title, body: n.body, url: n.url, tag: n.tag });
+
+// ─── notification kinds (wave E: bills, trials, goals, IOUs) ────────────────
+
+/** Bills, subscriptions, EMIs and SIPs due soon, missed manual bills, and free trials ending. */
+export const billsKind: NotificationKind = async (ctx) => {
+  const { data, error } = await ctx.admin
+    .from('recurrings')
+    .select('*')
+    .eq('user_id', ctx.userId)
+    .eq('status', 'active')
+    .is('deleted_at', null);
+  if (error) throw error;
+  return billNotices((data ?? []) as Recurring[], ctx.now, noticeOptions(ctx)).map(asDue);
+};
+
+/** Dated goals a week from their date and not reached yet. */
+export const goalsKind: NotificationKind = async (ctx) => {
+  const { data, error } = await ctx.admin
+    .from('goals')
+    .select('*')
+    .eq('user_id', ctx.userId)
+    .is('deleted_at', null)
+    .eq('archived', false)
+    .gte('target_date', ctx.now.date)
+    .lte('target_date', addDays(ctx.now.date, GOAL_REMIND_DAYS));
+  if (error) throw error;
+  const goals = (data ?? []) as Goal[];
+  if (!goals.length) return [];
+  const moves = await ctx.admin
+    .from('goal_moves')
+    .select('*')
+    .eq('user_id', ctx.userId)
+    .is('deleted_at', null)
+    .in('goal_id', goals.map((g) => g.id));
+  if (moves.error) throw moves.error;
+  // Account balances aren't rebuilt here (that needs every transaction); "to go" uses what's recorded.
+  return goalNotices(goalProgress(goals, (moves.data ?? []) as GoalMove[]).values(), ctx.now, noticeOptions(ctx)).map(asDue);
+};
+
+/** Money lent or borrowed that is due back today, while it is still owed. */
+export const iouKind: NotificationKind = async (ctx) => {
+  const { data, error } = await ctx.admin.from('settlements').select('*').eq('user_id', ctx.userId).is('deleted_at', null).eq('due_on', ctx.now.date);
+  if (error) throw error;
+  const candidates = iouCandidates((data ?? []) as Settlement[], ctx.now.date);
+  if (!candidates.length) return [];
+  const people = [...new Set(candidates.map((s) => (s.kind === 'lend' ? s.to_person_id : s.from_person_id)!))];
+
+  // Only these people's balances: their settlements, the expenses they paid, and their shares.
+  const [settles, paidBy, shares, persons] = await Promise.all([
+    ctx.admin.from('settlements').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null).in('paid_by_person_id', people),
+    ctx.admin.from('shares').select('*').eq('user_id', ctx.userId).is('deleted_at', null).in('person_id', people),
+    ctx.admin.from('people').select('id, name').eq('user_id', ctx.userId).in('id', people),
+  ]);
+  for (const r of [settles, paidBy, shares, persons]) if (r.error) throw r.error;
+  const shareRows = (shares.data ?? []) as Share[];
+  const txnIds = [...new Set(shareRows.map((s) => s.transaction_id))];
+  let shared: Transaction[] = [];
+  if (txnIds.length) {
+    const res = await ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null).in('id', txnIds);
+    if (res.error) throw res.error;
+    shared = (res.data ?? []) as Transaction[];
+  }
+  const balances = personBalances([...((paidBy.data ?? []) as Transaction[]), ...shared], shareRows, (settles.data ?? []) as Settlement[]);
+  const names = new Map(((persons.data ?? []) as Array<{ id: string; name: string }>).map((p) => [p.id, p]));
+  return iouNotices(candidates, names, balances, ctx.now, noticeOptions(ctx)).map(asDue);
+};
+
+/** Waves C (budgets), E (bills) and I (IOUs, nudges, digests) register their kinds here. */
+export const NOTIFICATION_KINDS: NotificationKind[] = [billsKind, goalsKind, iouKind];
+
+// ─── recurring auto-post ────────────────────────────────────────────────────
+
+export interface AutoPostResult {
+  posted: number;
+  /** Occurrences already on record (a repeat tick, or the owner marked it paid first). */
+  duplicates: number;
+  advanced: number;
+  skipped: number;
+}
+
+const UNIQUE_VIOLATION = '23505';
+
+/** The rate for a rule in another currency: the latest one the owner used for it, or null. */
+async function latestRate(admin: Admin, userId: string, currency: string): Promise<number | null> {
+  const { data, error } = await admin
+    .from('transactions')
+    .select('fx_rate')
+    .eq('user_id', userId)
+    .eq('currency', currency)
+    .is('deleted_at', null)
+    .order('occurred_at', { ascending: false })
+    .limit(1);
+  if (error) throw error;
+  const rate = Number((data ?? [])[0]?.fx_rate);
+  return Number.isFinite(rate) && rate > 0 ? rate : null;
+}
+
+/** Record every auto-post occurrence that is due, for every user. Safe to run any number of times. */
+export async function autoPost(admin: Admin, nowMs: number): Promise<AutoPostResult> {
+  const result: AutoPostResult = { posted: 0, duplicates: 0, advanced: 0, skipped: 0 };
+  // UTC tomorrow covers every timezone ahead of UTC; each rule is then judged on its owner's clock.
+  const horizon = addDays(fromUtc(nowMs), 1);
+  const { data: rules, error } = await admin
+    .from('recurrings')
+    .select('*')
+    .eq('auto_post', true)
+    .eq('status', 'active')
+    .is('deleted_at', null)
+    .lte('next_due', horizon);
+  if (error) throw error;
+  const due = (rules ?? []) as Recurring[];
+  if (!due.length) return result;
+
+  const { data: profiles, error: profileError } = await admin
+    .from('profiles')
+    .select('id, timezone, base_currency, settings')
+    .in('id', [...new Set(due.map((r) => r.user_id))]);
+  if (profileError) throw profileError;
+  const byId = new Map(((profiles ?? []) as TickProfile[]).map((p) => [p.id, p]));
+
+  for (const rule of due) {
+    const profile = byId.get(rule.user_id);
+    if (!profile) continue;
+    try {
+      const tz = zoneOf(profile);
+      const settings = profile.settings ?? {};
+      const at = remindAt(settings);
+      const plan = autoPostPlan(rule, zonedNow(tz, new Date(nowMs)), at);
+      if (!plan.patch) continue;
+
+      let rate: number | undefined;
+      if (rule.currency !== profile.base_currency) {
+        const found = await latestRate(admin, rule.user_id, rule.currency);
+        // No rate to convert with: leave it for the owner to record (the reminder still goes out).
+        if (found === null) {
+          result.skipped++;
+          continue;
+        }
+        rate = found;
+      }
+
+      let failed = false;
+      for (const date of plan.post) {
+        const row = {
+          id: crypto.randomUUID(),
+          user_id: rule.user_id,
+          deleted_at: null,
+          ...postingFor(rule, date, {
+            occurredAt: zonedToUtc(date, clock(at), tz).toISOString(),
+            baseCurrency: profile.base_currency,
+            fxRate: rate,
+            source: 'recurring',
+            // A converted amount is a guess at today's rate: let the owner check it.
+            needsReview: settings.review_recurring === true || rate !== undefined,
+          }),
+        };
+        const { error: insertError } = await admin.from('transactions').insert(row);
+        if (!insertError) result.posted++;
+        else if (insertError.code === UNIQUE_VIOLATION) result.duplicates++;
+        else {
+          console.error('auto-post insert', rule.id, date, insertError);
+          failed = true;
+          break;
+        }
+      }
+      if (failed) continue;
+
+      // Compare-and-set: only move next_due on from the value this tick read.
+      const { error: updateError } = await admin
+        .from('recurrings')
+        .update(plan.patch)
+        .eq('id', rule.id)
+        .eq('user_id', rule.user_id)
+        .eq('next_due', rule.next_due);
+      if (updateError) console.error('auto-post advance', rule.id, updateError);
+      else result.advanced++;
+    } catch (err) {
+      // One broken rule must not stop the others.
+      console.error('auto-post rule', rule.id, err);
+    }
+  }
+  return result;
+}
+
+// ─── the tick ───────────────────────────────────────────────────────────────
 
 /** How far back sent keys are read; the log itself is pruned after 45 days. */
 const DEDUPE_WINDOW_MS = 3 * 86_400_000;
@@ -69,9 +295,35 @@ async function authorized(req: Request, admin: Admin): Promise<boolean> {
   return !!cronSecret && safeEqual(given, cronSecret);
 }
 
-async function runForUser(admin: Admin, profile: TickProfile, subs: Array<PushTarget & { id: string }>) {
+/** Every notification due for one user right now, not sent yet (keys unclaimed). */
+export async function dueFor(ctx: TickContext, kinds: NotificationKind[] = NOTIFICATION_KINDS): Promise<DueNotification[]> {
+  const due: DueNotification[] = [];
+  for (const kind of kinds) {
+    try {
+      due.push(...(await kind(ctx)).filter((m) => !ctx.sent.has(m.key)));
+    } catch (err) {
+      // One broken kind must not silence the others.
+      console.error('tick kind', ctx.userId, err);
+    }
+  }
+  return due;
+}
+
+/** Claim keys first so overlapping ticks can never double-send. Returns the ones this tick won. */
+export async function claim(admin: Admin, userId: string, due: DueNotification[]): Promise<DueNotification[]> {
+  if (!due.length) return [];
+  const { data: claimed, error } = await admin
+    .from('notification_log')
+    .upsert(due.map((m) => ({ user_id: userId, key: m.key })), { onConflict: 'user_id,key', ignoreDuplicates: true })
+    .select('key');
+  if (error) throw error;
+  const won = new Set((claimed ?? []).map((r: { key: string }) => r.key));
+  return due.filter((m) => won.has(m.key));
+}
+
+async function runForUser(admin: Admin, profile: TickProfile, subs: Array<PushTarget & { id: string }>, nowMs: number) {
   const userId = profile.id;
-  const since = new Date(Date.now() - DEDUPE_WINDOW_MS).toISOString();
+  const since = new Date(nowMs - DEDUPE_WINDOW_MS).toISOString();
   const { data: log, error } = await admin.from('notification_log').select('key').eq('user_id', userId).gte('sent_at', since);
   if (error) throw error;
 
@@ -79,30 +331,12 @@ async function runForUser(admin: Admin, profile: TickProfile, subs: Array<PushTa
     admin,
     userId,
     profile,
-    now: zonedNow(profile.timezone),
-    nowMs: Date.now(),
-    sent: new Set((log ?? []).map((r) => r.key as string)),
+    now: zonedNow(zoneOf(profile), new Date(nowMs)),
+    nowMs,
+    sent: new Set((log ?? []).map((r: { key: string }) => r.key)),
   };
 
-  const due: DueNotification[] = [];
-  for (const kind of NOTIFICATION_KINDS) {
-    try {
-      due.push(...(await kind(ctx)).filter((m) => !ctx.sent.has(m.key)));
-    } catch (err) {
-      // One broken kind must not silence the others.
-      console.error('tick kind', userId, err);
-    }
-  }
-  if (!due.length) return { sent: 0 };
-
-  // Claim keys first so overlapping ticks can never double-send.
-  const { data: claimed, error: claimError } = await admin
-    .from('notification_log')
-    .upsert(due.map((m) => ({ user_id: userId, key: m.key })), { onConflict: 'user_id,key', ignoreDuplicates: true })
-    .select('key');
-  if (claimError) throw claimError;
-  const claimedKeys = new Set((claimed ?? []).map((r) => r.key as string));
-  const toSend = due.filter((m) => claimedKeys.has(m.key));
+  const toSend = await claim(admin, userId, await dueFor(ctx));
   if (!toSend.length) return { sent: 0 };
 
   const keys = await vapidKeys(admin);
@@ -130,31 +364,40 @@ export async function handleTick(req: Request): Promise<Response> {
   const admin = adminClient();
   try {
     if (!(await authorized(req, admin))) return json({ error: 'Forbidden' }, { status: 403 });
-    // Nothing registered yet: skip the database work the free tier would pay for every minute.
-    if (!NOTIFICATION_KINDS.length) return json({ ok: true, at: new Date().toISOString(), results: {} });
+    const nowMs = Date.now();
 
-    const { data: subs, error } = await admin.from('push_subscriptions').select('id, user_id, endpoint, p256dh, auth');
-    if (error) throw error;
-    const byUser = new Map<string, Array<PushTarget & { id: string }>>();
-    for (const s of subs ?? []) byUser.set(s.user_id, [...(byUser.get(s.user_id) ?? []), s]);
-    if (!byUser.size) return json({ ok: true, at: new Date().toISOString(), results: {} });
-
-    const { data: profiles, error: profileError } = await admin
-      .from('profiles')
-      .select('id, timezone, base_currency, month_start_day, settings')
-      .in('id', [...byUser.keys()]);
-    if (profileError) throw profileError;
+    // Auto-post runs for every owner, with or without a subscribed device.
+    let posted: AutoPostResult | { error: string };
+    try {
+      posted = await autoPost(admin, nowMs);
+    } catch (err) {
+      console.error('auto-post', err);
+      posted = { error: 'failed' };
+    }
 
     const results: Record<string, unknown> = {};
-    for (const profile of (profiles ?? []) as TickProfile[]) {
-      try {
-        results[profile.id] = await runForUser(admin, profile, byUser.get(profile.id) ?? []);
-      } catch (err) {
-        console.error('tick user', profile.id, err);
-        results[profile.id] = { error: 'failed' };
+    if (NOTIFICATION_KINDS.length) {
+      const { data: subs, error } = await admin.from('push_subscriptions').select('id, user_id, endpoint, p256dh, auth');
+      if (error) throw error;
+      const byUser = new Map<string, Array<PushTarget & { id: string }>>();
+      for (const s of subs ?? []) byUser.set(s.user_id, [...(byUser.get(s.user_id) ?? []), s]);
+      if (byUser.size) {
+        const { data: profiles, error: profileError } = await admin
+          .from('profiles')
+          .select('id, timezone, base_currency, month_start_day, number_format, settings')
+          .in('id', [...byUser.keys()]);
+        if (profileError) throw profileError;
+        for (const profile of (profiles ?? []) as TickProfile[]) {
+          try {
+            results[profile.id] = await runForUser(admin, profile, byUser.get(profile.id) ?? [], nowMs);
+          } catch (err) {
+            console.error('tick user', profile.id, err);
+            results[profile.id] = { error: 'failed' };
+          }
+        }
       }
     }
-    return json({ ok: true, at: new Date().toISOString(), results });
+    return json({ ok: true, at: new Date(nowMs).toISOString(), posted, results });
   } catch (err) {
     return serverError('tick', err, 'Tick failed.');
   }
