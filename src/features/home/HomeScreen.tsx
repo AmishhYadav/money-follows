@@ -1,43 +1,60 @@
 // Home: how this month is going at a glance. The hero answers "am I OK?" (spent against the
-// budget, pacing, safe to spend today); below it, what's coming (bills), where the money is
-// (accounts, net worth), people, goals and the latest activity. Everything is one tap from detail.
+// budget, where that is against the pace line, what is safe to spend today); below it, what is
+// coming (bills), where the money is (accounts, net worth), people, goals and the latest activity.
+// Every section other than the hero and the recent list is a slot (`homeSlots`) with Home's own
+// fallback, so a provider can replace it without Home changing.
 
-import { useMemo, type ReactNode } from 'react';
+import { useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link } from 'react-router';
-import { CaretRight, CheckCircle, Eye, EyeSlash, GearSix, Tray, Warning, WarningCircle } from '@phosphor-icons/react';
+import { CaretRight, Eye, EyeSlash, GearSix } from '@phosphor-icons/react';
 import { fmtRelativeDay, fmtTime, plural } from '@core/format.ts';
 import { localMinutesOf } from '@core/dates.ts';
-import { useAccounts, useCategoryMap, useGoals, useLedger, useMoneyFormat, usePeriod, useTable, useTimeZone, useToday } from '@/data/hooks';
+import { useCategoryMap, useLedger, useMonthStart, usePeriod, useTable, useTimeZone, useToday } from '@/data/hooks';
 import { setPrefs, usePrefs } from '@/lib/prefs';
 import { haptic } from '@/lib/haptics';
 import { Screen } from '@/ui/Screen';
-import { Amount } from '@/ui/Amount';
-import { CategoryIcon } from '@/ui/CategoryIcon';
 import { ProgressBar } from '@/ui/Progress';
-import { TxnRow } from '@/ui/TxnRow';
-import { LiquidFill } from '@/ui/fx/LiquidFill';
+import { TransactionRow } from '@/features/activity/TransactionRow';
 import { IconButton } from '@/ui/Button';
-import { useMonthView, useNetWorth, useOwed, useUpcoming, type PaceStatus } from './derive';
+import { BudgetSheet } from '@/features/budgets/BudgetSheet';
+import { useBudgetAlerts } from '@/features/budgets/alerts';
+import { PeriodButtons, StatusLine, Whole, periodRange, periodTitle, toneOf, useSwipePeriods } from '@/features/budgets/parts';
+import { AccountsStrip, CardTitle, Goals, InboxNudge, InsightLine, PeopleCard, Upcoming } from './fallbacks';
+import { useMonthView, type MonthView } from './derive';
+import { homeSlots, type HomeSlotKey } from './slots';
 
-const STATUS: Record<Exclude<PaceStatus, 'none'>, { word: string; icon: typeof CheckCircle; cls: string }> = {
-  under: { word: 'Under plan', icon: CheckCircle, cls: 'text-good' },
-  close: { word: 'Ahead of plan', icon: WarningCircle, cls: 'text-warn' },
-  over: { word: 'Over budget', icon: Warning, cls: 'text-bad' },
-};
+/** A provider's component when the slot is filled, else Home's own version. */
+function Slot({ name, children }: { name: HomeSlotKey; children?: ReactNode }) {
+  const Provided = homeSlots[name];
+  return Provided ? <Provided /> : <>{children}</>;
+}
 
 export function HomeScreen() {
-  const period = usePeriod();
+  const [offset, setOffsetRaw] = useState(0);
+  // Which way the numbers slide in: from the left when going back to an earlier month.
+  const dir = useRef(0);
+  const setOffset = (n: number) => {
+    const next = Math.min(0, n);
+    if (next === offset) return;
+    dir.current = next < offset ? -1 : 1;
+    setOffsetRaw(next);
+  };
+  const period = usePeriod(offset);
   const month = useMonthView(period);
+  const nudged = useBudgetAlerts(month.set, month.period);
   const hidden = usePrefs((s) => s.hideAmounts);
+  const startDay = useMonthStart();
   const today = useToday();
-  const monthName = new Date(`${period.month}-01T00:00:00Z`).toLocaleString('en-IN', { month: 'long', timeZone: 'UTC' });
+  const [limitSheet, setLimitSheet] = useState(false);
+  const range = periodRange(period, startDay);
+  const thisYear = Number(today.slice(0, 4));
 
   return (
     <Screen
-      title={monthName}
+      title={periodTitle(period, thisYear)}
       backTitle="Home"
       ambient
-      subtitle={`${plural(month.daysLeft, 'day')} left`}
+      subtitle={month.current ? [range, `${plural(month.daysLeft, 'day')} left`].filter(Boolean).join(' · ') : (range ?? 'Closed month')}
       trailing={
         <>
           <IconButton
@@ -57,248 +74,127 @@ export function HomeScreen() {
     >
       <div className="flex flex-col gap-4 lg:grid lg:grid-cols-2 lg:items-start">
         <div className="flex flex-col gap-4">
-          <MonthHero month={month} />
-          <InboxNudge />
-          <Upcoming today={today} />
-          <PeopleCard />
+          <MonthHero month={month} offset={offset} onOffset={setOffset} dir={dir.current} nudge={month.current && !!month.overall && nudged.has(month.overall.budget.id)} onSetLimit={() => setLimitSheet(true)} />
+          <Slot name="inbox">
+            <InboxNudge />
+          </Slot>
+          <Slot name="insight">
+            <InsightLine month={month} />
+          </Slot>
+          <Slot name="bills">
+            <Upcoming />
+          </Slot>
+          <Slot name="owed">
+            <PeopleCard />
+          </Slot>
         </div>
         <div className="flex flex-col gap-4">
-          <AccountsStrip />
-          <Goals />
+          <Slot name="accounts">
+            <AccountsStrip />
+          </Slot>
+          <Slot name="goals">
+            <Goals />
+          </Slot>
           <Recent />
         </div>
       </div>
+      <BudgetSheet open={limitSheet} onClose={() => setLimitSheet(false)} target={{ kind: 'overall' }} />
     </Screen>
   );
 }
 
-function MonthHero({ month }: { month: ReturnType<typeof useMonthView> }) {
-  const cats = useCategoryMap();
-  const top = month.topCategory ? cats.get(month.topCategory.id) : undefined;
-  const st = month.status === 'none' ? null : STATUS[month.status];
+function MonthHero({
+  month,
+  offset,
+  onOffset,
+  dir,
+  nudge,
+  onSetLimit,
+}: {
+  month: MonthView;
+  offset: number;
+  onOffset: (n: number) => void;
+  dir: number;
+  nudge: boolean;
+  onSetLimit: () => void;
+}) {
+  const swipe = useSwipePeriods(offset, onOffset);
+  const ev = month.overall;
+  const monthName = periodTitle(month.period, Number(useToday().slice(0, 4)));
+  const used = ev ? (ev.available > 0 ? month.spent / ev.available : month.spent > 0 ? 1 : 0) : 0;
   return (
-    <section className="hero p-5" aria-label="This month">
-      <p className="text-subhead font-medium text-ink-2">Spent this month</p>
-      <div data-fly="home-total" className="mt-1 origin-left">
-        <Amount value={month.spent} size="hero" roll fraction="never" kind="neutral" context="spent this month" />
+    <section className="hero p-5" aria-label={month.current ? 'This month' : monthName} {...swipe}>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-subhead font-medium text-ink-2">{month.current ? 'Spent this month' : `Spent in ${monthName}`}</p>
+        <PeriodButtons offset={offset} onChange={onOffset} className="-my-1 -mr-1" />
       </div>
-      {month.limit ? (
-        <>
-          <p className="mt-0.5 text-subhead text-ink-2">
-            of <Amount value={month.limit} size="inherit" fraction="never" tone={false} /> budget
-          </p>
-          <ProgressBar
-            className="mt-4"
-            value={month.spent / month.limit}
-            pace={month.elapsed}
-            tone={month.status === 'over' ? 'bad' : month.status === 'close' ? 'warn' : 'tint'}
-            label="Monthly budget used"
-          />
-          {st ? (
-            <p className="mt-3 flex items-center gap-1.5 text-subhead">
-              <st.icon size={18} weight="fill" className={st.cls} aria-hidden />
-              <span className={`font-semibold ${st.cls}`}>{st.word}</span>
-              <span className="text-ink-2">
-                ·{' '}
-                {month.status === 'over' ? (
-                  <>
-                    <Amount value={month.spent - month.limit} size="inherit" fraction="never" tone={false} /> over
-                  </>
-                ) : (
-                  <>
-                    <Amount value={Math.abs(month.vsPlan)} size="inherit" fraction="never" tone={false} /> {month.vsPlan >= 0 ? 'below' : 'above'} pace
-                  </>
-                )}
-              </span>
-            </p>
-          ) : null}
-          <div className="mt-4 flex items-end justify-between gap-3 border-t-[0.5px] border-hairline pt-4">
-            <div>
-              <p className="text-subhead font-medium text-ink-2">Safe to spend today</p>
-              <Amount value={month.safeToday ?? 0} size="title" fraction="never" kind="neutral" className="mt-0.5 !text-title1" />
-            </div>
-            <p className="max-w-[16ch] text-right text-footnote text-ink-2">
-              after <Amount value={month.billsLeft} size="inherit" fraction="never" tone={false} /> of bills still due
-            </p>
-          </div>
-        </>
-      ) : (
-        <Link to="/plan" className="mt-4 flex items-center justify-between rounded-[14px] bg-tint-soft px-4 py-3 text-callout font-semibold text-tint">
-          Set a monthly budget
-          <CaretRight size={16} weight="bold" aria-hidden />
-        </Link>
-      )}
-      {top && month.topCategory ? (
-        <p className="mt-4 flex items-center gap-2 text-footnote text-ink-2">
-          <CategoryIcon icon={top.icon} color={top.color} size="xs" />
-          <span>
-            Most went to <span className="font-medium text-ink">{top.name}</span>:{' '}
-            <Amount value={month.topCategory.amount} size="inherit" fraction="never" tone={false} />
-          </span>
-        </p>
-      ) : null}
-    </section>
-  );
-}
-
-function InboxNudge() {
-  const { txns } = useLedger();
-  const count = useMemo(() => txns.reduce((n, t) => n + (t.needs_review ? 1 : 0), 0), [txns]);
-  if (!count) return null;
-  return (
-    <Link to="/activity?inbox=1" className="card pressable flex items-center gap-3 px-4 py-3.5">
-      <span className="grid size-9 place-items-center rounded-full bg-tint-soft text-tint" aria-hidden>
-        <Tray size={19} weight="fill" />
-      </span>
-      <span className="flex-1">
-        <span className="block text-body font-medium">{plural(count, 'transaction')} to review</span>
-        <span className="block text-footnote text-ink-2">Added from SMS, Claude or an import</span>
-      </span>
-      <CaretRight size={16} weight="bold" className="text-ink-3" aria-hidden />
-    </Link>
-  );
-}
-
-function CardTitle({ children, to, more = 'See all' }: { children: ReactNode; to?: string; more?: string }) {
-  return (
-    <div className="mb-1 flex items-center justify-between px-4 pt-4">
-      <h2 className="text-headline font-semibold">{children}</h2>
-      {to ? (
-        <Link to={to} className="-mr-2 flex h-9 items-center gap-0.5 rounded-full px-2 text-subhead font-medium text-tint">
-          {more}
-          <CaretRight size={13} weight="bold" aria-hidden />
-        </Link>
-      ) : null}
-    </div>
-  );
-}
-
-function Upcoming({ today }: { today: string }) {
-  const bills = useUpcoming(7);
-  const cats = useCategoryMap();
-  return (
-    <section className="card pb-2" aria-label="Next 7 days">
-      <CardTitle to="/plan?tab=bills" more="Bills">
-        Next 7 days
-      </CardTitle>
-      {bills.length === 0 ? (
-        <p className="px-4 pt-1 pb-3 text-subhead text-ink-2">No bills due this week.</p>
-      ) : (
-        <ul>
-          {bills.slice(0, 4).map(({ recurring: r, due, inDays, trialEnds }) => {
-            const c = r.category_id ? cats.get(r.category_id) : undefined;
-            return (
-              <li key={r.id} className="flex min-h-[56px] items-center gap-3 px-4 py-1.5">
-                <CategoryIcon icon={c?.icon ?? 'receipt'} color={c?.color ?? 'gray'} size="sm" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-body">{r.name}</span>
-                  <span className={`block text-footnote ${inDays < 0 ? 'font-medium text-bad' : 'text-ink-2'}`}>
-                    {trialEnds ? `Trial ends ${fmtRelativeDay(due, today).replace(/^(Today|Tomorrow)$/, (w) => w.toLowerCase())}` : inDays < 0 ? `Overdue · ${fmtRelativeDay(due, today)}` : fmtRelativeDay(due, today)}
-                  </span>
-                </span>
-                <Amount value={r.amount} currency={r.currency} kind="expense" />
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-function PeopleCard() {
-  const { owedToMe, iOwe } = useOwed();
-  if (!owedToMe && !iOwe) return null;
-  return (
-    <Link to="/people" className="card pressable grid grid-cols-2 divide-x-[0.5px] divide-hairline py-4" aria-label="People balances">
-      <span className="px-4">
-        <span className="block text-subhead text-ink-2">You're owed</span>
-        <Amount value={owedToMe} size="title" fraction="never" kind="neutral" className="text-income" />
-      </span>
-      <span className="px-4">
-        <span className="block text-subhead text-ink-2">You owe</span>
-        <Amount value={iOwe} size="title" fraction="never" kind="neutral" />
-      </span>
-    </Link>
-  );
-}
-
-function AccountsStrip() {
-  const fmt = useMoneyFormat();
-  const accounts = useAccounts();
-  const { balances } = useLedger();
-  const net = useNetWorth(fmt.currency);
-  return (
-    <section aria-label="Accounts">
-      <div className="mb-2 flex items-center justify-between px-1">
-        <h2 className="text-headline font-semibold">Accounts</h2>
-        <Link to="/accounts" className="flex h-9 items-center gap-0.5 rounded-full px-1 text-subhead font-medium text-tint">
-          All
-          <CaretRight size={13} weight="bold" aria-hidden />
-        </Link>
-      </div>
-      <div className="no-scrollbar -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-1 lg:mx-0 lg:grid lg:grid-cols-2 lg:overflow-visible lg:px-0">
-        <Link to="/accounts" data-fly="home-accounts" className="card pressable w-[44%] shrink-0 snap-start p-4 lg:w-auto">
-          <span className="block text-footnote font-medium text-ink-2">Net worth</span>
-          <Amount value={net} size="title" fraction="never" kind="neutral" className="mt-1" />
-        </Link>
-        {accounts.map((a) => {
-          const bal = balances.get(a.id) ?? 0;
-          const card = a.type === 'credit_card' && a.credit_limit;
-          return (
-            <Link key={a.id} to={`/accounts/${a.id}`} className="card pressable w-[44%] shrink-0 snap-start p-4 lg:w-auto">
-              <span className="flex items-center gap-2">
-                <CategoryIcon icon={a.icon} color={a.color} size="xs" />
-                <span className="truncate text-footnote font-medium text-ink-2">{a.name}</span>
-              </span>
-              <Amount value={card ? -bal : bal} currency={a.currency} size="title" fraction="never" kind="neutral" className="mt-1" />
-              {card ? (
-                <span className="block text-caption text-ink-3">
-                  used of <Amount value={a.credit_limit!} compact size="inherit" tone={false} />
-                </span>
+      <div key={month.period.start} className="m-period" style={{ '--m-dir': dir } as CSSProperties}>
+        {/* Rounded to the nearest rupee: hiding the paise would drop them (₹2,859.79 is ₹2,860, not ₹2,859). */}
+        <div data-fly={month.current ? 'home-total' : undefined} className="mt-1 origin-left">
+          <Whole value={month.spent} size="hero" roll kind="neutral" context={month.current ? 'spent this month' : `spent in ${monthName}`} />
+        </div>
+        {ev ? (
+          <>
+            <p className="mt-0.5 text-subhead text-ink-2">
+              of <Whole value={month.limit ?? 0} size="inherit" tone={false} /> budget
+              {month.carry > 0 ? (
+                <>
+                  {' '}
+                  + <Whole value={month.carry} size="inherit" tone={false} /> carried over
+                </>
+              ) : month.carry < 0 ? (
+                <>
+                  {' '}
+                  − <Whole value={-month.carry} size="inherit" tone={false} /> from last time
+                </>
               ) : null}
-            </Link>
-          );
-        })}
+            </p>
+            <div className={`mt-4 ${nudge ? 'm-nudge' : ''}`}>
+              <ProgressBar value={used} pace={month.current ? month.elapsed : undefined} tone={toneOf(ev.status)} label="Monthly budget used" />
+            </div>
+            <StatusLine ev={ev} className="mt-3" />
+            {month.current && month.safeToday !== null ? (
+              <div className="mt-4 flex flex-wrap items-end justify-between gap-x-3 gap-y-1 border-t-[0.5px] border-hairline pt-4">
+                <div>
+                  <p className="text-subhead font-medium text-ink-2">Safe to spend today</p>
+                  <Whole value={month.safeToday} size="title" kind="neutral" className="mt-0.5 !text-title1" context="safe to spend today" />
+                </div>
+                <p className="ml-auto max-w-[16ch] text-right text-footnote text-ink-2">
+                  {month.billsLeft > 0 ? (
+                    <>
+                      after <Whole value={month.billsLeft} size="inherit" tone={false} /> of bills still due
+                    </>
+                  ) : (
+                    <>{plural(month.daysLeft, 'day')} left</>
+                  )}
+                </p>
+              </div>
+            ) : null}
+            {month.forecast && month.forecast.overBy !== null ? (
+              <p className="mt-3 text-footnote text-ink-2">
+                At this pace you'll end{' '}
+                <Whole value={Math.abs(month.forecast.overBy)} size="inherit" tone={false} />{' '}
+                {month.forecast.overBy > 0 ? 'over' : 'under'}, near{' '}
+                <Whole value={month.forecast.projected} size="inherit" tone={false} />.
+              </p>
+            ) : null}
+          </>
+        ) : month.current ? (
+          <button
+            type="button"
+            onClick={onSetLimit}
+            className="pressable mt-4 flex w-full items-center justify-between rounded-[14px] bg-tint-soft px-4 py-3 text-left text-callout font-semibold text-tint"
+          >
+            <span>
+              Set a monthly limit
+              <span className="block text-footnote font-normal text-ink-2">Then Home can show what's safe to spend today.</span>
+            </span>
+            <CaretRight size={16} weight="bold" aria-hidden />
+          </button>
+        ) : (
+          <p className="mt-1 text-subhead text-ink-2">No budget was set for this month.</p>
+        )}
       </div>
-    </section>
-  );
-}
-
-function Goals() {
-  const goals = useGoals();
-  const moves = useTable('goal_moves');
-  const saved = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const g of Object.values(moves)) if (!g.deleted_at) m.set(g.goal_id, (m.get(g.goal_id) ?? 0) + g.amount);
-    return m;
-  }, [moves]);
-  if (!goals.length) return null;
-  return (
-    <section className="card pb-3" aria-label="Goals">
-      <CardTitle to="/plan?tab=goals">Goals</CardTitle>
-      <ul className="flex flex-col">
-        {goals.slice(0, 3).map((g) => {
-          const have = g.starting_amount + (saved.get(g.id) ?? 0);
-          const pct = g.target ? have / g.target : 0;
-          return (
-            <li key={g.id}>
-              <Link to={`/goals/${g.id}`} className="flex items-center gap-3 px-4 py-2 active:bg-press">
-                <LiquidFill value={pct} color={g.color} size={44}>
-                  <span className="text-[19px] leading-none">{g.emoji ?? ''}</span>
-                </LiquidFill>
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-body font-medium">{g.name}</span>
-                  <span className="block text-footnote text-ink-2">
-                    <Amount value={have} size="inherit" fraction="never" tone={false} /> of <Amount value={g.target} size="inherit" fraction="never" tone={false} />
-                  </span>
-                </span>
-                <span className="num-money text-callout font-semibold">{Math.min(100, Math.round(pct * 100))}%</span>
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
     </section>
   );
 }
@@ -323,7 +219,7 @@ function Recent() {
             const hh = String(Math.floor(mins / 60)).padStart(2, '0');
             const mm = String(mins % 60).padStart(2, '0');
             return (
-              <TxnRow
+              <TransactionRow
                 key={t.id}
                 txn={t}
                 category={t.category_id ? cats.get(t.category_id) : undefined}
