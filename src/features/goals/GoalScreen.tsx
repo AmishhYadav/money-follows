@@ -4,7 +4,7 @@
 // after something else reached it.
 
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router';
+import { useParams } from 'react-router';
 import { ArrowSquareOut, Check, PencilSimple, Plus } from '@phosphor-icons/react';
 import { MILESTONES, shouldCelebrate, type Milestone } from '@core/goals.ts';
 import { fmtDateShort, fmtCountdown } from '@core/format.ts';
@@ -12,7 +12,7 @@ import { localDateOf } from '@core/dates.ts';
 import type { GoalMove } from '@core/types.ts';
 import { useAccounts, useLedger, useTable, useTimeZone, useToday } from '@/data/hooks';
 import { useDB } from '@/data/store';
-import { useBack } from '@/lib/nav';
+import { useBack, useGo } from '@/lib/nav';
 import { haptic } from '@/lib/haptics';
 import { Screen } from '@/ui/Screen';
 import { Amount, useMoneyText } from '@/ui/Amount';
@@ -39,7 +39,7 @@ export function GoalScreen() {
   const txns = useTable('transactions');
   const { balances } = useLedger();
   const goBack = useBack('/plan?tab=goals');
-  const navigate = useNavigate();
+  const go = useGo();
   const [editing, setEditing] = useState(false);
   const [moving, setMoving] = useState<null | 'in' | 'out'>(null);
   const [confirm, setConfirm] = useState(false);
@@ -255,7 +255,7 @@ export function GoalScreen() {
         message={moveMenu?.transaction_id ? 'This came from a transaction. Deleting it here leaves the transaction as it is.' : undefined}
         actions={[
           ...(moveMenu?.transaction_id && txns[moveMenu.transaction_id]
-            ? [{ label: 'Open the transaction', icon: <ArrowSquareOut size={18} aria-hidden />, onSelect: () => navigate(`/txn/${moveMenu.transaction_id}`) }]
+            ? [{ label: 'Open the transaction', icon: <ArrowSquareOut size={18} aria-hidden />, onSelect: () => go(`/txn/${moveMenu.transaction_id}`) }]
             : []),
           {
             label: 'Delete contribution',

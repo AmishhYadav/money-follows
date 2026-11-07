@@ -7,6 +7,7 @@ import { addDays } from '@core/dates.ts';
 import { fmtRelativeDay } from '@core/format.ts';
 import { useAccounts, useModes } from '@/data/hooks';
 import { haptic } from '@/lib/haptics';
+import { AccountPicker } from '@/features/accounts/AccountPicker';
 import { ActionSheet } from '@/ui/Sheet';
 import { CategoryIcon } from '@/ui/CategoryIcon';
 import { Glyph } from '@/ui/icons';
@@ -41,32 +42,24 @@ export function Chip({
   );
 }
 
-/** The list of accounts as an action sheet. */
+/** The list of accounts as a sheet (backed by AccountPicker). */
 export function AccountSheet({
   open,
   onClose,
   title = 'Account',
+  value,
   onPick,
   exclude,
 }: {
   open: boolean;
   onClose: () => void;
   title?: string;
+  value?: string | null;
   onPick: (accountId: string) => void;
   /** An account to leave out (the other side of a transfer). */
   exclude?: string | null;
 }) {
-  const accounts = useAccounts();
-  return (
-    <ActionSheet
-      open={open}
-      onClose={onClose}
-      title={title}
-      actions={accounts
-        .filter((a) => a.id !== exclude)
-        .map((a) => ({ label: a.name, icon: <CategoryIcon icon={a.icon} color={a.color} size="sm" />, onSelect: () => onPick(a.id) }))}
-    />
-  );
+  return <AccountPicker open={open} onClose={onClose} title={title} value={value ?? null} exclude={exclude ? [exclude] : undefined} onChange={(id) => id && onPick(id)} />;
 }
 
 export function AccountChip({ value, onChange }: { value: string | null; onChange: (id: string) => void }) {
@@ -79,7 +72,7 @@ export function AccountChip({ value, onChange }: { value: string | null; onChang
         {account ? <CategoryIcon icon={account.icon} color={account.color} size="xs" /> : null}
         {account?.name ?? 'Account'}
       </Chip>
-      <AccountSheet open={open} onClose={() => setOpen(false)} onPick={onChange} />
+      <AccountSheet open={open} onClose={() => setOpen(false)} value={value} onPick={onChange} />
     </>
   );
 }

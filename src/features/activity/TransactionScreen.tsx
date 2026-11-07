@@ -67,6 +67,8 @@ export function TransactionDetail({ txn, onGone }: { txn: Transaction; onGone: (
   const modes = useTable('payment_modes');
   const people = useTable('people');
   const groups = useTable('groups');
+  const goals = useTable('goals');
+  const recurrings = useTable('recurrings');
   const shareRows = useTable('shares');
   const lineRows = useTable('transaction_lines');
   const attachmentRows = useTable('attachments');
@@ -82,6 +84,8 @@ export function TransactionDetail({ txn, onGone }: { txn: Transaction; onGone: (
   const deleted = !!txn.deleted_at;
   const payer = txn.paid_by_person_id ? people[txn.paid_by_person_id] : undefined;
   const group = txn.group_id ? groups[txn.group_id] : undefined;
+  const goal = txn.goal_id ? goals[txn.goal_id] : undefined;
+  const recurring = txn.recurring_id ? recurrings[txn.recurring_id] : undefined;
   const title = rowTitle(txn, category);
 
   const remove = () => {
@@ -165,12 +169,16 @@ export function TransactionDetail({ txn, onGone }: { txn: Transaction; onGone: (
       <Section title="Details">
         {txn.kind === 'transfer' ? (
           <>
-            <Row title="From" detail={txn.account_id ? (accounts[txn.account_id]?.name ?? 'Deleted account') : 'None'} />
-            <Row title="To" detail={txn.to_account_id ? (accounts[txn.to_account_id]?.name ?? 'Deleted account') : 'None'} />
+            <Row title="From" detail={txn.account_id ? (accounts[txn.account_id]?.name ?? 'Deleted account') : 'None'} to={txn.account_id && accounts[txn.account_id] ? `/accounts/${txn.account_id}` : undefined} />
+            <Row title="To" detail={txn.to_account_id ? (accounts[txn.to_account_id]?.name ?? 'Deleted account') : 'None'} to={txn.to_account_id && accounts[txn.to_account_id] ? `/accounts/${txn.to_account_id}` : undefined} />
           </>
         ) : (
           <>
-            <Row title={txn.kind === 'income' ? 'Into' : 'From'} detail={txn.account_id ? (accounts[txn.account_id]?.name ?? 'Deleted account') : payer ? `Paid by ${payer.name}` : 'None'} />
+            <Row
+              title={txn.kind === 'income' ? 'Into' : 'From'}
+              detail={txn.account_id ? (accounts[txn.account_id]?.name ?? 'Deleted account') : payer ? `Paid by ${payer.name}` : 'None'}
+              to={txn.account_id && accounts[txn.account_id] ? `/accounts/${txn.account_id}` : payer ? `/people/${payer.id}` : undefined}
+            />
             {txn.mode_id ? <Row title="Paid with" detail={modes[txn.mode_id]?.name ?? '-'} /> : null}
             <Row title="Category" detail={category?.name ?? 'None'} />
           </>
@@ -191,7 +199,9 @@ export function TransactionDetail({ txn, onGone }: { txn: Transaction; onGone: (
             }
           />
         ) : null}
-        {group ? <Row title="Group" detail={group.name} /> : null}
+        {group ? <Row title="Group" detail={group.name} to={`/groups/${group.id}`} /> : null}
+        {goal ? <Row title="Goal" detail={goal.name} to={`/goals/${goal.id}`} /> : null}
+        {recurring ? <Row title="Recurring" detail={recurring.name} to={`/recurring/${recurring.id}`} /> : null}
         {txn.exclude_from_budget ? <Row title="Budget" detail="Left out" /> : null}
         {txn.source !== 'manual' ? <Row title="Source" detail={sourceLabel(txn)} /> : null}
       </Section>
@@ -199,7 +209,12 @@ export function TransactionDetail({ txn, onGone }: { txn: Transaction; onGone: (
       {shares.length ? (
         <Section title="Split" footer="Your part counts as spending; the rest is owed to you or by you.">
           {shares.map((s) => (
-            <Row key={s.id} title={s.person_id ? (people[s.person_id]?.name ?? 'Someone') : 'You'} detail={<Amount value={s.amount} currency={txn.currency} kind="neutral" size="inherit" tone={false} />} />
+            <Row
+              key={s.id}
+              title={s.person_id ? (people[s.person_id]?.name ?? 'Someone') : 'You'}
+              to={s.person_id && people[s.person_id] ? `/people/${s.person_id}` : undefined}
+              detail={<Amount value={s.amount} currency={txn.currency} kind="neutral" size="inherit" tone={false} />}
+            />
           ))}
         </Section>
       ) : null}

@@ -7,11 +7,12 @@ import { Link } from 'react-router';
 import { fmtDateShort, fmtDayMonth } from '@core/format.ts';
 import { ACCOUNT_PRESETS, ACCOUNT_TYPE_LABEL } from '@core/defaults.ts';
 import { ACCOUNT_TYPES, type Account } from '@core/types.ts';
-import { useAccounts, useBaseCurrency } from '@/data/hooks';
+import { useAccounts, useBaseCurrency, useToday } from '@/data/hooks';
 import { Amount } from '@/ui/Amount';
 import { Button } from '@/ui/Button';
 import { Section } from '@/ui/List';
 import { Screen } from '@/ui/Screen';
+import { NetWorthChart } from '@/ui/charts';
 import { AccountBalance } from './AccountBalance';
 import { PlateRow } from './PlateRow';
 import { accountSubtitle, useNetWorthHistory, useNetWorthNow } from './hooks';
@@ -23,6 +24,7 @@ export function NetWorthScreen() {
   const { series, change } = useNetWorthHistory();
   const accounts = useAccounts();
   const base = useBaseCurrency();
+  const today = useToday();
   const [shown, setShown] = useState(PAGE);
 
   const byId = useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
@@ -63,6 +65,10 @@ export function NetWorthScreen() {
               )}
             </p>
           </section>
+
+          <div className="card p-4">
+            <NetWorthChart points={series} today={today} />
+          </div>
 
           {types.length ? (
             <Section title="By type" footer="Archived accounts and accounts switched out of net worth are not counted.">

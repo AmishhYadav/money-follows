@@ -16,8 +16,9 @@ import {
   type Suggestions,
 } from '@core/budget.ts';
 import { roundMinor } from '@core/money.ts';
-import type { Recurring } from '@core/types.ts';
 import { useLedger, useMonthStart, usePeriod, useTable, useToday } from '@/data/hooks';
+import { usePlannedGoalsFor } from '@/features/goals/data';
+import { useObligations } from '@/features/recurring/data';
 
 /** Spending per period and category, from the shared ledger. */
 export function useSpendIndex(): SpendIndex {
@@ -55,28 +56,17 @@ export function useParentOf(): Map<string, string | null> {
   return useMemo(() => new Map(Object.values(categories).filter((c) => !c.deleted_at).map((c) => [c.id, c.parent_id])), [categories]);
 }
 
-const OUTFLOW: Recurring['kind'][] = ['bill', 'subscription', 'emi'];
-
 /**
- * Bills, subscriptions and EMIs still to pay in `period` (their next due date falls inside it).
- * Only the current period has bills still to come. This is the one place Home reads them from:
- * wave 2 swaps the body for `obligationsIn` in core/recurrence.ts (E), which also counts weekly
- * and repeat dues.
+ * Bills, subscriptions and EMIs still to pay in `period` (`obligationsIn` in core/recurrence.ts,
+ * which counts monthly, weekly and repeat dues that haven't been paid yet).
  */
 export function useReserved(period: Period): number {
-  const recurrings = useTable('recurrings');
-  const today = useToday();
-  return useMemo(() => {
-    if (today < period.start || today > period.end) return 0;
-    return Object.values(recurrings)
-      .filter((r) => !r.deleted_at && r.status === 'active' && OUTFLOW.includes(r.kind) && r.next_due <= period.end)
-      .reduce((s, r) => s + r.amount, 0);
-  }, [recurrings, period, today]);
+  return useObligations(period);
 }
 
-/** Money the goals plan to take this period. 0 until goals (E) say otherwise (core/goals.ts). */
-export function usePlannedGoals(_period: Period): number {
-  return 0;
+/** Money the goals plan to take this period (core/goals.ts). */
+export function usePlannedGoals(period: Period): number {
+  return usePlannedGoalsFor(period);
 }
 
 /**

@@ -7,6 +7,7 @@
 // tests/fixture.test.ts calls them directly.
 
 import { createHash } from 'node:crypto';
+import { buildGroupPage, buildPersonPage, isShareToken, shareLinkState } from '../../supabase/functions/_shared/core/sharepage.ts';
 import { EMAIL, TABLES, USER_ID } from './fixture.mjs';
 
 // ─── fake session ───────────────────────────────────────────────────────────
@@ -541,8 +542,44 @@ export function createBackend(fixture, opts = {}) {
       if (method === 'GET') return reply(200, { publicKey: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U' });
       return reply(200, { ok: true, sent: 1 });
     }
-    if (['mcp', 'share', 'capture'].includes(route)) return reply(404, { error: 'Not available yet' });
-    return reply(404, { service: 'money-follows', routes: ['account', 'push', 'tick'] });
+    if (route === 'share') {
+      if (method !== 'GET') return reply(405, { error: 'Method not allowed' });
+      const parts = sub.split('/').filter(Boolean);
+      const token = parts[1] ?? '';
+      const now = new Date(nowMs);
+      if (parts.length !== 2 || !isShareToken(token)) return reply(404, { error: 'This link is not active.' });
+      const link = db.share_links.find((l) => l.token === token && !l.deleted_at);
+      if (!link || shareLinkState(link, now) !== 'active') return reply(404, { error: 'This link is not active.' });
+      const profile = db.profiles[0] ?? fixture.profile;
+      const live = (t) => db[t].filter((r) => !r.deleted_at);
+      let payload;
+      if (link.kind === 'person' && link.person_id) {
+        const person = live('people').find((p) => p.id === link.person_id);
+        if (!person) return reply(404, { error: 'This link is not active.' });
+        const shares = live('shares').filter((s) => s.person_id === person.id);
+        const txnIds = new Set(shares.map((s) => s.transaction_id));
+        const txns = live('transactions').filter((t) => txnIds.has(t.id) || t.paid_by_person_id === person.id);
+        const settlements = live('settlements').filter((s) => s.from_person_id === person.id || s.to_person_id === person.id);
+        payload = buildPersonPage({ person, profile, txns, shares, settlements, now, expires_at: link.expires_at });
+      } else if (link.kind === 'group' && link.group_id) {
+        const group = live('groups').find((g) => g.id === link.group_id);
+        if (!group) return reply(404, { error: 'This link is not active.' });
+        const memberIds = new Set(live('group_members').filter((m) => m.group_id === group.id).map((m) => m.person_id));
+        const members = live('people').filter((p) => memberIds.has(p.id));
+        const txns = live('transactions').filter((t) => t.group_id === group.id);
+        const txnIds = new Set(txns.map((t) => t.id));
+        const shares = live('shares').filter((s) => txnIds.has(s.transaction_id));
+        const settlements = live('settlements').filter((s) => s.group_id === group.id);
+        payload = buildGroupPage({ group, members, profile, txns, shares, settlements, now, expires_at: link.expires_at });
+      } else {
+        return reply(404, { error: 'This link is not active.' });
+      }
+      link.view_count = (Number(link.view_count) || 0) + 1;
+      link.last_viewed_at = now.toISOString();
+      return reply(200, payload);
+    }
+    if (['mcp', 'capture'].includes(route)) return reply(404, { error: 'Not available yet' });
+    return reply(404, { service: 'money-follows', routes: ['account', 'push', 'share', 'tick'] });
   }
 
   // ── Storage (the private receipts bucket) ───────────────────────────────

@@ -16,13 +16,62 @@
 import { adminClient, json, safeEqual, secret, serverError, vapidKeys, type Admin } from '../_shared/server.ts';
 import { sendPush, type PushTarget } from '../_shared/webpush.ts';
 import { APP_URL } from '../_shared/config.ts';
-import { addDays, clock, fromUtc, isValidTimeZone, normalizeTime, minutes, zonedNow, zonedToUtc, type ZonedNow } from '../_shared/core/dates.ts';
+import {
+  addDays,
+  clock,
+  fromUtc,
+  isValidTimeZone,
+  localDateOf,
+  minutes,
+  normalizeTime,
+  periodOf,
+  shiftPeriod,
+  zonedNow,
+  zonedToUtc,
+  type ZonedNow,
+} from '../_shared/core/dates.ts';
 import { formatMoney, moneyParts } from '../_shared/core/money.ts';
 import { autoPostPlan, postingFor } from '../_shared/core/recurrence.ts';
 import { goalProgress } from '../_shared/core/goals.ts';
-import { billNotices, DEFAULT_REMIND_AT, goalNotices, GOAL_REMIND_DAYS, iouCandidates, iouNotices, type Notice, type NoticeOptions } from '../_shared/core/notifications.ts';
+import { evaluateBudgets, indexSpend } from '../_shared/core/budget.ts';
+import { cardCycle, type CardCycle } from '../_shared/core/creditcard.ts';
+import { accountBalances, incomeOf, linesByTxn, spendParts } from '../_shared/core/ledger.ts';
+import {
+  billNotices,
+  budgetNotices,
+  captureNotices,
+  cardDueNotices,
+  dailyNudgeNotice,
+  DEFAULT_DAILY_NUDGE_AT,
+  DEFAULT_LOW_BALANCE,
+  DEFAULT_REMIND_AT,
+  goalNotices,
+  GOAL_REMIND_DAYS,
+  iouCandidates,
+  iouNotices,
+  lowBalanceNotices,
+  monthlyRecapNotice,
+  quietHoursOf,
+  weeklyDigestNotice,
+  type Notice,
+  type NoticeOptions,
+} from '../_shared/core/notifications.ts';
 import { personBalances } from '../_shared/core/people.ts';
-import type { Goal, GoalMove, NumberFormat, Recurring, Settlement, Share, Transaction } from '../_shared/core/types.ts';
+import type {
+  Account,
+  Budget,
+  BudgetOverride,
+  Category,
+  Goal,
+  GoalMove,
+  Minor,
+  NumberFormat,
+  Recurring,
+  Settlement,
+  Share,
+  Transaction,
+  TransactionLine,
+} from '../_shared/core/types.ts';
 
 /** The slice of a user's profile a notification kind may rely on. */
 export interface TickProfile {
@@ -83,13 +132,35 @@ export function remindAt(settings: Record<string, unknown>): number {
   }
 }
 
-function noticeOptions(ctx: Pick<TickContext, 'profile'>): NoticeOptions {
+/** profile.settings.daily_nudge_time ('HH:MM'): when the evening "log today?" nudge goes out. */
+export function dailyNudgeAt(settings: Record<string, unknown>): number {
+  const t = settings.daily_nudge_time;
+  if (typeof t !== 'string') return DEFAULT_DAILY_NUDGE_AT;
+  try {
+    return minutes(normalizeTime(t));
+  } catch {
+    return DEFAULT_DAILY_NUDGE_AT;
+  }
+}
+
+/** profile.settings.low_balance_threshold: integer minor units or per-account map. */
+export function lowBalanceThreshold(settings: Record<string, unknown>): Minor | Readonly<Record<string, Minor>> {
+  const raw = settings.low_balance_threshold;
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.round(raw);
+  if (typeof raw === 'object' && raw !== null) return raw as Readonly<Record<string, Minor>>;
+  return DEFAULT_LOW_BALANCE;
+}
+
+function noticeOptions(ctx: Pick<TickContext, 'profile'> & { sent?: ReadonlySet<string> }): NoticeOptions {
   const s = ctx.profile.settings ?? {};
   // Lock screens are public: the owner can keep amounts out of notifications.
   const hide = s.hide_amounts_in_notifications === true;
   const format = ctx.profile.number_format ?? 'indian';
   return {
     remindAt: remindAt(s),
+    dailyNudgeAt: dailyNudgeAt(s),
+    quietHours: quietHoursOf(s),
+    sent: ctx.sent,
     enabled: (s.notify ?? {}) as NoticeOptions['enabled'],
     money: (minor, currency) => (hide ? `${moneyParts(0, { currency, format }).symbol}••••` : formatMoney(minor, { currency, format })),
   };
@@ -97,7 +168,7 @@ function noticeOptions(ctx: Pick<TickContext, 'profile'>): NoticeOptions {
 
 const asDue = (n: Notice): DueNotification => ({ key: n.key, title: n.title, body: n.body, url: n.url, tag: n.tag });
 
-// ─── notification kinds (wave E: bills, trials, goals, IOUs) ────────────────
+// ─── notification kinds (wave E: bills, trials, goals, IOUs; wave I: budgets, low balance, card due, nudges, digests, captures) ───
 
 /** Bills, subscriptions, EMIs and SIPs due soon, missed manual bills, and free trials ending. */
 export const billsKind: NotificationKind = async (ctx) => {
@@ -164,8 +235,257 @@ export const iouKind: NotificationKind = async (ctx) => {
   return iouNotices(candidates, names, balances, ctx.now, noticeOptions(ctx)).map(asDue);
 };
 
-/** Waves C (budgets), E (bills) and I (IOUs, nudges, digests) register their kinds here. */
-export const NOTIFICATION_KINDS: NotificationKind[] = [billsKind, goalsKind, iouKind];
+/** Budget 80% and 100% alerts in the current period. */
+export const budgetsKind: NotificationKind = async (ctx) => {
+  const { data: budgetRows, error: bErr } = await ctx.admin
+    .from('budgets')
+    .select('*')
+    .eq('user_id', ctx.userId)
+    .is('deleted_at', null);
+  if (bErr) throw bErr;
+  const budgets = (budgetRows ?? []) as Budget[];
+  if (!budgets.length) return [];
+
+  const [overridesRes, catsRes, txnsRes, linesRes] = await Promise.all([
+    ctx.admin.from('budget_overrides').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    ctx.admin.from('categories').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    ctx.admin.from('transaction_lines').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+  ]);
+  for (const r of [overridesRes, catsRes, txnsRes, linesRes]) if (r.error) throw r.error;
+
+  const tz = zoneOf(ctx.profile);
+  const startDay = ctx.profile.month_start_day || 1;
+  const period = periodOf(ctx.now.date, startDay);
+  const categories = (catsRes.data ?? []) as Category[];
+  const expenseCatIds = new Set(categories.filter((c) => c.kind === 'expense').map((c) => c.id));
+  const lines = linesByTxn((linesRes.data ?? []) as TransactionLine[]);
+  const index = indexSpend(
+    (txnsRes.data ?? []) as Transaction[],
+    (t) => localDateOf(t.occurred_at, tz),
+    lines,
+    (id) => (id ? expenseCatIds.has(id) : true),
+    startDay,
+  );
+  const set = evaluateBudgets({
+    budgets,
+    overrides: (overridesRes.data ?? []) as BudgetOverride[],
+    categories,
+    index,
+    period,
+    today: ctx.now.date,
+    startDay,
+  });
+  const evals = [...(set.overall ? [set.overall] : []), ...set.categories];
+  const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
+  return budgetNotices(evals, categoryNames, period, ctx.profile.base_currency || 'INR', ctx.now, noticeOptions(ctx)).map(asDue);
+};
+
+/** Low-balance alert on spending accounts (`cash`, `bank`, `wallet`, `upi_lite`). */
+export const lowBalanceKind: NotificationKind = async (ctx) => {
+  const { data: accRows, error: aErr } = await ctx.admin
+    .from('accounts')
+    .select('*')
+    .eq('user_id', ctx.userId)
+    .is('deleted_at', null)
+    .eq('archived', false);
+  if (aErr) throw aErr;
+  const accounts = (accRows ?? []) as Account[];
+  if (!accounts.some((a) => ['cash', 'bank', 'wallet', 'upi_lite'].includes(a.type))) return [];
+
+  const [txnsRes, settlesRes] = await Promise.all([
+    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    ctx.admin.from('settlements').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+  ]);
+  if (txnsRes.error) throw txnsRes.error;
+  if (settlesRes.error) throw settlesRes.error;
+
+  const balances = accountBalances(
+    accounts,
+    (txnsRes.data ?? []) as Transaction[],
+    (settlesRes.data ?? []) as Settlement[],
+    zoneOf(ctx.profile),
+    ctx.profile.base_currency || 'INR',
+  );
+  return lowBalanceNotices(accounts, balances, ctx.now, {
+    ...noticeOptions(ctx),
+    threshold: lowBalanceThreshold(ctx.profile.settings ?? {}),
+  }).map(asDue);
+};
+
+/** Credit-card statement due reminders via B's `cardCycle`. */
+export const cardDueKind: NotificationKind = async (ctx) => {
+  const { data: accRows, error: aErr } = await ctx.admin
+    .from('accounts')
+    .select('*')
+    .eq('user_id', ctx.userId)
+    .is('deleted_at', null)
+    .eq('archived', false)
+    .eq('type', 'credit_card');
+  if (aErr) throw aErr;
+  const cards = (accRows ?? []) as Account[];
+  if (!cards.length) return [];
+
+  const [txnsRes, settlesRes] = await Promise.all([
+    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    ctx.admin.from('settlements').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+  ]);
+  if (txnsRes.error) throw txnsRes.error;
+  if (settlesRes.error) throw settlesRes.error;
+
+  const tz = zoneOf(ctx.profile);
+  const base = ctx.profile.base_currency || 'INR';
+  const txns = (txnsRes.data ?? []) as Transaction[];
+  const settlements = (settlesRes.data ?? []) as Settlement[];
+  const cycles = new Map<string, CardCycle>();
+  for (const card of cards) {
+    cycles.set(card.id, cardCycle(card, txns, ctx.now.date, tz, { base, settlements }));
+  }
+  return cardDueNotices(cards, cycles, ctx.now, noticeOptions(ctx)).map(asDue);
+};
+
+/** Daily "log today?" nudge at `daily_nudge_time` (default 21:00) only if nothing was logged today. */
+export const dailyNudgeKind: NotificationKind = async (ctx) => {
+  const opts = noticeOptions(ctx);
+  if (!dailyNudgeNotice(false, ctx.now, opts).length) return [];
+  const { data: txns, error } = await ctx.admin
+    .from('transactions')
+    .select('occurred_at')
+    .eq('user_id', ctx.userId)
+    .is('deleted_at', null);
+  if (error) throw error;
+  const tz = zoneOf(ctx.profile);
+  const hasLoggedToday = ((txns ?? []) as Array<{ occurred_at: string }>).some(
+    (t) => localDateOf(t.occurred_at, tz) === ctx.now.date,
+  );
+  return dailyNudgeNotice(hasLoggedToday, ctx.now, opts).map(asDue);
+};
+
+/** Weekly digest on Sunday (`weekday === 7`). */
+export const weeklyDigestKind: NotificationKind = async (ctx) => {
+  if (ctx.now.weekday !== 7) return [];
+  const opts = noticeOptions(ctx);
+  const [txnsRes, linesRes, catsRes] = await Promise.all([
+    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    ctx.admin.from('transaction_lines').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    ctx.admin.from('categories').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+  ]);
+  for (const r of [txnsRes, linesRes, catsRes]) if (r.error) throw r.error;
+
+  const tz = zoneOf(ctx.profile);
+  const weekStart = addDays(ctx.now.date, -6);
+  const weekEnd = ctx.now.date;
+  const categories = (catsRes.data ?? []) as Category[];
+  const expenseCatIds = new Set(categories.filter((c) => c.kind === 'expense').map((c) => c.id));
+  const catNames = new Map(categories.map((c) => [c.id, c.name]));
+  const lines = linesByTxn((linesRes.data ?? []) as TransactionLine[]);
+
+  let spent = 0;
+  let count = 0;
+  const byCat = new Map<string, Minor>();
+  for (const t of (txnsRes.data ?? []) as Transaction[]) {
+    if (t.deleted_at) continue;
+    const d = localDateOf(t.occurred_at, tz);
+    if (d < weekStart || d > weekEnd) continue;
+    const parts = spendParts(t, lines.get(t.id), (id) => (id ? expenseCatIds.has(id) : true));
+    if (!parts.length) continue;
+    count++;
+    for (const p of parts) {
+      spent += p.amount;
+      if (p.category_id) byCat.set(p.category_id, (byCat.get(p.category_id) ?? 0) + p.amount);
+    }
+  }
+  if (spent <= 0 || count <= 0) return [];
+  let topCategory: { name: string; amount: Minor } | null = null;
+  for (const [catId, amount] of byCat) {
+    const name = catNames.get(catId);
+    if (name && amount > (topCategory?.amount ?? 0)) topCategory = { name, amount };
+  }
+  return weeklyDigestNotice(
+    { weekStart, weekEnd, spent, count, topCategory, currency: ctx.profile.base_currency || 'INR' },
+    ctx.now,
+    opts,
+  ).map(asDue);
+};
+
+/** Monthly recap on the first day of the new budget period. */
+export const monthlyRecapKind: NotificationKind = async (ctx) => {
+  const startDay = ctx.profile.month_start_day || 1;
+  const current = periodOf(ctx.now.date, startDay);
+  if (ctx.now.date !== current.start) return [];
+  const prev = shiftPeriod(current, -1, startDay);
+
+  const [txnsRes, linesRes, catsRes] = await Promise.all([
+    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    ctx.admin.from('transaction_lines').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    ctx.admin.from('categories').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+  ]);
+  for (const r of [txnsRes, linesRes, catsRes]) if (r.error) throw r.error;
+
+  const tz = zoneOf(ctx.profile);
+  const categories = (catsRes.data ?? []) as Category[];
+  const expenseCatIds = new Set(categories.filter((c) => c.kind === 'expense').map((c) => c.id));
+  const isExpense = (id: string | null) => (id ? expenseCatIds.has(id) : true);
+  const lines = linesByTxn((linesRes.data ?? []) as TransactionLine[]);
+
+  let spent = 0;
+  let income = 0;
+  let count = 0;
+  for (const t of (txnsRes.data ?? []) as Transaction[]) {
+    if (t.deleted_at) continue;
+    const d = localDateOf(t.occurred_at, tz);
+    if (d < prev.start || d > prev.end) continue;
+    const sp = spendParts(t, lines.get(t.id), isExpense);
+    const inc = incomeOf(t, isExpense);
+    if (sp.length || inc > 0) count++;
+    for (const p of sp) spent += p.amount;
+    income += inc;
+  }
+  return monthlyRecapNotice(
+    { period: prev, spent: Math.max(0, spent), income, count, currency: ctx.profile.base_currency || 'INR' },
+    current.start,
+    ctx.now,
+    noticeOptions(ctx),
+  ).map(asDue);
+};
+
+/** SMS and iOS Shortcut capture confirmations. */
+export const capturesKind: NotificationKind = async (ctx) => {
+  const since = new Date(ctx.nowMs - 86_400_000).toISOString();
+  const { data: txns, error } = await ctx.admin
+    .from('transactions')
+    .select('*')
+    .eq('user_id', ctx.userId)
+    .is('deleted_at', null)
+    .in('source', ['sms', 'shortcut'])
+    .gte('occurred_at', since);
+  if (error) throw error;
+  const rows = (txns ?? []) as Transaction[];
+  if (!rows.length) return [];
+
+  const { data: cats, error: catErr } = await ctx.admin
+    .from('categories')
+    .select('id, name')
+    .eq('user_id', ctx.userId)
+    .is('deleted_at', null);
+  if (catErr) throw catErr;
+  const names = new Map(((cats ?? []) as Array<{ id: string; name: string }>).map((c) => [c.id, c.name]));
+  return captureNotices(rows, names, ctx.now, noticeOptions(ctx)).map(asDue);
+};
+
+/** Waves C (budgets), E (bills) and I (IOUs, nudges, digests, captures) register their kinds here. */
+export const NOTIFICATION_KINDS: NotificationKind[] = [
+  billsKind,
+  goalsKind,
+  iouKind,
+  budgetsKind,
+  lowBalanceKind,
+  cardDueKind,
+  dailyNudgeKind,
+  weeklyDigestKind,
+  monthlyRecapKind,
+  capturesKind,
+];
 
 // ─── recurring auto-post ────────────────────────────────────────────────────
 
@@ -281,10 +601,65 @@ export async function autoPost(admin: Admin, nowMs: number): Promise<AutoPostRes
   return result;
 }
 
+// ─── nightly FX sync ────────────────────────────────────────────────────────
+
+export interface FxSyncResult {
+  day: string;
+  count: number;
+  skipped?: boolean;
+}
+
+const FRANKFURTER_URL = 'https://api.frankfurter.app/latest?from=INR';
+
+/**
+ * Fetch reference FX rates from frankfurter.app into `fx_rates` once per UTC day.
+ * Stores both directions (`quote → INR` and `INR → quote`) where `rate` is "multiply `base` by
+ * `rate` to get `quote`" (matching `Transaction.fx_rate`).
+ */
+export async function syncFxRates(
+  admin: Admin,
+  nowMs: number,
+  fetchFn: typeof fetch = fetch,
+): Promise<FxSyncResult> {
+  const today = fromUtc(nowMs);
+  const { data: existing, error: checkErr } = await admin
+    .from('fx_rates')
+    .select('day')
+    .eq('day', today)
+    .limit(1);
+  if (checkErr) throw checkErr;
+  if ((existing ?? []).length > 0) {
+    return { day: today, count: 0, skipped: true };
+  }
+
+  const res = await fetchFn(FRANKFURTER_URL, { headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`frankfurter ${res.status}`);
+  const payload = (await res.json()) as { base?: string; date?: string; rates?: Record<string, number> };
+  const rates = payload.rates ?? {};
+  const rows: Array<{ day: string; base: string; quote: string; rate: number }> = [];
+  const days = payload.date && payload.date !== today ? [today, payload.date] : [today];
+
+  for (const day of days) {
+    for (const [currency, perInr] of Object.entries(rates)) {
+      if (typeof perInr !== 'number' || !Number.isFinite(perInr) || perInr <= 0 || currency === 'INR') continue;
+      const inrPerUnit = Number((1 / perInr).toFixed(10));
+      const unitPerInr = Number(perInr.toFixed(10));
+      if (inrPerUnit > 0) rows.push({ day, base: currency, quote: 'INR', rate: inrPerUnit });
+      if (unitPerInr > 0) rows.push({ day, base: 'INR', quote: currency, rate: unitPerInr });
+    }
+  }
+
+  if (rows.length) {
+    const { error: upsertErr } = await admin.from('fx_rates').upsert(rows, { onConflict: 'day,base,quote' });
+    if (upsertErr) throw upsertErr;
+  }
+  return { day: today, count: rows.length };
+}
+
 // ─── the tick ───────────────────────────────────────────────────────────────
 
-/** How far back sent keys are read; the log itself is pruned after 45 days. */
-const DEDUPE_WINDOW_MS = 3 * 86_400_000;
+/** How far back sent keys are read (covers a full monthly budget period); the log itself is pruned after 45 days. */
+const DEDUPE_WINDOW_MS = 35 * 86_400_000;
 
 let cronSecret: string | null = null;
 
@@ -375,6 +750,15 @@ export async function handleTick(req: Request): Promise<Response> {
       posted = { error: 'failed' };
     }
 
+    // Nightly FX sync (runs once per UTC day; no-ops on subsequent ticks).
+    let fx: FxSyncResult | { error: string };
+    try {
+      fx = await syncFxRates(admin, nowMs);
+    } catch (err) {
+      console.error('fx-sync', err);
+      fx = { error: 'failed' };
+    }
+
     const results: Record<string, unknown> = {};
     if (NOTIFICATION_KINDS.length) {
       const { data: subs, error } = await admin.from('push_subscriptions').select('id, user_id, endpoint, p256dh, auth');
@@ -397,7 +781,7 @@ export async function handleTick(req: Request): Promise<Response> {
         }
       }
     }
-    return json({ ok: true, at: new Date(nowMs).toISOString(), posted, results });
+    return json({ ok: true, at: new Date(nowMs).toISOString(), posted, fx, results });
   } catch (err) {
     return serverError('tick', err, 'Tick failed.');
   }

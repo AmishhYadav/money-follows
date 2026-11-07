@@ -114,7 +114,14 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
     }
     return out;
   });
-  const [more, setMore] = useState(Boolean(editing && (start.note || start.tags?.length || start.exclude_from_budget || start.status === 'pending')));
+  const [more, setMore] = useState(
+    Boolean(
+      (editing && (start.note || start.tags?.length || start.exclude_from_budget || start.status === 'pending')) ||
+        slotValues.lines != null ||
+        slotValues.repeat != null ||
+        slotValues.goal != null,
+    ),
+  );
   const [picker, setPicker] = useState<null | 'account' | 'to'>(null);
   const [nudge, setNudge] = useState<null | 'amount' | 'category'>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -403,23 +410,26 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
 
         {/* Category grid, or the two accounts of a transfer */}
         {kind === 'transfer' ? (
-          <div className="mx-4 mt-4 overflow-hidden rounded-[18px] bg-surface-2">
-            <AccountRow label="From" account={account} onClick={() => setPicker('account')} />
-            <div className="relative h-px bg-hairline">
-              <button
-                type="button"
-                aria-label="Swap accounts"
-                onClick={() => {
-                  haptic();
-                  setAccountId(toAccountId);
-                  setToAccountId(accountId);
-                }}
-                className="glass-static absolute top-1/2 right-4 grid size-8 -translate-y-1/2 place-items-center rounded-full text-ink-2 before:absolute before:-inset-2"
-              >
-                <ArrowsDownUp size={16} weight="bold" aria-hidden />
-              </button>
+          <div className="mx-4 mt-4 divide-y-[0.5px] divide-hairline overflow-hidden rounded-[18px] bg-surface-2">
+            <div>
+              <AccountRow label="From" account={account} onClick={() => setPicker('account')} />
+              <div className="relative h-px bg-hairline">
+                <button
+                  type="button"
+                  aria-label="Swap accounts"
+                  onClick={() => {
+                    haptic();
+                    setAccountId(toAccountId);
+                    setToAccountId(accountId);
+                  }}
+                  className="glass-static absolute top-1/2 right-4 grid size-8 -translate-y-1/2 place-items-center rounded-full text-ink-2 before:absolute before:-inset-2"
+                >
+                  <ArrowsDownUp size={16} weight="bold" aria-hidden />
+                </button>
+              </div>
+              <AccountRow label="To" account={toAccount} onClick={() => setPicker('to')} />
             </div>
-            <AccountRow label="To" account={toAccount} onClick={() => setPicker('to')} />
+            <SlotField slotKey="goal" draft={draft} amount={amount ?? 0} value={slotValues.goal} onChange={(v) => setSlotValues((s) => ({ ...s, goal: v }))} />
           </div>
         ) : (
           <CategoryPicker

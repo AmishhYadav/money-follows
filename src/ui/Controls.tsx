@@ -1,6 +1,6 @@
 // Form controls: switch, segmented control, stepper, text inputs.
 
-import { useEffect, useId, useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes } from 'react';
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type ReactNode, type TextareaHTMLAttributes, type KeyboardEvent } from 'react';
 import { Minus, Plus } from '@phosphor-icons/react';
 import { haptic } from '@/lib/haptics';
 import { Lens, lensItem } from './Lens';
@@ -59,6 +59,14 @@ export function Segmented<T extends string>({
   label: string;
   size?: 'md' | 'sm';
 }) {
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const moveTo = (index: number) => {
+    const option = options[index];
+    if (!option) return;
+    haptic();
+    onChange(option.value);
+    optionRefs.current[index]?.focus();
+  };
   return (
     <div role="radiogroup" aria-label={label} className={`relative flex rounded-full bg-surface-2 p-[3px] ${size === 'sm' ? 'h-8' : 'h-9'}`}>
       <Lens active={value} className="rounded-full bg-thumb shadow-[0_2px_6px_rgb(0_0_0/0.12),0_0_0_0.5px_var(--color-edge)]" />
@@ -70,6 +78,20 @@ export function Segmented<T extends string>({
             type="button"
             role="radio"
             aria-checked={active}
+            tabIndex={active ? 0 : -1}
+            ref={(el) => { optionRefs.current[options.indexOf(o)] = el; }}
+            onKeyDown={(event: KeyboardEvent<HTMLButtonElement>) => {
+              const index = options.indexOf(o);
+              let next: number | null = null;
+              if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % options.length;
+              else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + options.length) % options.length;
+              else if (event.key === 'Home') next = 0;
+              else if (event.key === 'End') next = options.length - 1;
+              if (next !== null) {
+                event.preventDefault();
+                moveTo(next);
+              }
+            }}
             {...lensItem(o.value)}
             onClick={() => {
               if (!active) {

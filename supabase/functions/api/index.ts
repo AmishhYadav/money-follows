@@ -10,6 +10,7 @@
 import { corsHeaders, json } from '../_shared/server.ts';
 import { handleAccount } from './account.ts';
 import { handlePush } from './push.ts';
+import { handleShare } from './share.ts';
 import { handleTick } from './tick.ts';
 
 type Handler = (req: Request) => Promise<Response>;
@@ -17,11 +18,12 @@ type Handler = (req: Request) => Promise<Response>;
 const routes: Record<string, Handler> = {
   account: handleAccount,
   push: handlePush,
+  share: handleShare,
   tick: handleTick,
 };
 
 // Reserved so the paths are stable before their waves land. Move each into `routes` when built.
-const later = new Set(['mcp', 'share', 'capture']);
+const later = new Set(['mcp', 'capture']);
 
 Deno.serve((req) => {
   if (req.method === 'OPTIONS') return Promise.resolve(new Response(null, { status: 204, headers: corsHeaders }));

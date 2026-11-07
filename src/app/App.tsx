@@ -133,6 +133,23 @@ function Root() {
 
 const router = createBrowserRouter([
   {
+    path: '/s/:token',
+    HydrateFallback: Splash,
+    lazy: async () => {
+      const { SharedBalance } = await import('@/features/share/SharedBalance');
+      return {
+        Component: function PublicShare() {
+          return (
+            <>
+              <SharedBalance />
+              <ToastHost shell={false} />
+            </>
+          );
+        },
+      };
+    },
+  },
+  {
     path: '/',
     element: <Root />,
     HydrateFallback: Splash,

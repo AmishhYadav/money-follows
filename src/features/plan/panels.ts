@@ -3,11 +3,17 @@
 
 import type { ComponentType } from 'react';
 import { BudgetsPanel } from '@/features/budgets/BudgetsPanel';
+import { GoalsPanel } from '@/features/goals/GoalsPanel';
+import { LoansPanel } from '@/features/loans/LoansPanel';
+import { BillsPanel } from '@/features/recurring/BillsPanel';
 
 export type PlanPanelKey = 'budgets' | 'bills' | 'goals' | 'loans';
 
 export const planPanels: Partial<Record<PlanPanelKey, ComponentType>> = {
   budgets: BudgetsPanel,
+  bills: BillsPanel,
+  goals: GoalsPanel,
+  loans: LoansPanel,
 };
 
 /** Segment labels, in order. "Bills" is short for Bills & subscriptions so four segments fit a phone. */

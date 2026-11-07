@@ -11,10 +11,18 @@
 import type { ComponentType } from 'react';
 import { AccountsStrip } from '@/features/accounts/AccountsStrip';
 import { InboxRow } from '@/features/activity/InboxRow';
+import { GoalsStrip } from '@/features/goals/GoalsStrip';
+import { InsightLine } from '@/features/insights/InsightLine';
+import { OwedCard } from '@/features/people/OwedSlot';
+import { UpcomingBills } from '@/features/recurring/UpcomingBills';
 
 export type HomeSlotKey = 'accounts' | 'owed' | 'bills' | 'goals' | 'insight' | 'inbox';
 
 export const homeSlots: Partial<Record<HomeSlotKey, ComponentType>> = {
   accounts: AccountsStrip,
+  owed: OwedCard,
+  bills: UpcomingBills,
+  goals: GoalsStrip,
+  insight: InsightLine,
   inbox: InboxRow,
 };

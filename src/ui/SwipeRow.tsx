@@ -68,6 +68,26 @@ export function SwipeRow({
           </span>
         </motion.div>
       ) : null}
+      {right ? (
+        <button
+          type="button"
+          onClick={right.run}
+          className={`sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-1/2 focus:z-20 focus:-translate-y-1/2 focus:flex focus:min-h-11 focus:items-center focus:gap-2 focus:rounded-full focus:px-4 focus:font-semibold ${right.className}`}
+        >
+          {right.icon}
+          {right.label}
+        </button>
+      ) : null}
+      {left ? (
+        <button
+          type="button"
+          onClick={left.run}
+          className={`sr-only focus:not-sr-only focus:absolute focus:right-2 focus:top-1/2 focus:z-20 focus:-translate-y-1/2 focus:flex focus:min-h-11 focus:items-center focus:gap-2 focus:rounded-full focus:px-4 focus:font-semibold ${left.className}`}
+        >
+          {left.icon}
+          {left.label}
+        </button>
+      ) : null}
       <motion.div
         style={{ x }}
         drag="x"

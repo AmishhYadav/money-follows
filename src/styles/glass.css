@@ -387,7 +387,7 @@
     min-width: 8px;
     height: 8px;
     border-radius: 9999px;
-    background: var(--color-bad-fill);
+    background: var(--color-tint-fill);
     box-shadow: 0 0 0 2px var(--ring);
   }
   .tab-link[data-hot] .tab-badge {

@@ -13,6 +13,9 @@
 import type { ComponentType } from 'react';
 import type { Minor, Transaction } from '@core/types.ts';
 import type { TableName, TableRow } from '@/data/store';
+import { goalSlot } from '@/features/goals/quickadd';
+import { linesSlot, splitSlot } from '@/features/people/quickadd';
+import { repeatSlot } from '@/features/recurring/quickadd';
 import type { Draft } from './data';
 import type { QuickAddPrefill } from './store';
 
@@ -38,4 +41,10 @@ export interface QuickAddSlot<V> {
 export type SlotValues = Partial<Record<SlotKey, unknown>>;
 
 /** Filled in by the lead as providers land. Plain object on purpose: tests register fakes on it. */
-export const quickAddSlots: Partial<Record<SlotKey, QuickAddSlot<unknown>>> = {};
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const quickAddSlots: Partial<Record<SlotKey, QuickAddSlot<any>>> = {
+  split: splitSlot,
+  lines: linesSlot,
+  repeat: repeatSlot,
+  goal: goalSlot,
+};

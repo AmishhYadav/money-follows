@@ -7,7 +7,7 @@ import { Link, useParams } from 'react-router';
 import { ArrowsLeftRight, Plus, PencilSimple, Scales, ArrowsClockwise, HandCoins, Flag } from '@phosphor-icons/react';
 import { fmtDateShort, fmtRelativeDay, fmtTime, plural } from '@core/format.ts';
 import { localMinutesOf } from '@core/dates.ts';
-import { accountEntries, type AccountEntry } from '@core/networth.ts';
+import { accountEntries, balanceSeries, type AccountEntry } from '@core/networth.ts';
 import type { Account, Category, Person, Settlement, Transaction } from '@core/types.ts';
 import { useBaseCurrency, useCategoryMap, useLedger, useTable, useTimeZone, useToday } from '@/data/hooks';
 import { useBack } from '@/lib/nav';
@@ -15,6 +15,7 @@ import { Amount } from '@/ui/Amount';
 import { Button, IconButton } from '@/ui/Button';
 import { CategoryIcon } from '@/ui/CategoryIcon';
 import { Screen } from '@/ui/Screen';
+import { BalanceChart } from '@/ui/charts';
 import { openQuickAdd } from '@/features/quickadd/store';
 import { AccountBalance } from './AccountBalance';
 import { AccountSheet } from './AccountSheet';
@@ -81,6 +82,7 @@ function Detail({ account }: { account: Account }) {
     }
     return out;
   }, [entries, shown]);
+  const series = useMemo(() => balanceSeries(entries), [entries]);
   const movements = entries.length - 1;
 
   return (
@@ -141,6 +143,10 @@ function Detail({ account }: { account: Account }) {
               onPay={() => setTransfer({ toId: account.id, amount: cycle.dueAmount > 0 ? cycle.dueAmount : cycle.owed })}
             />
           ) : null}
+
+          <div className="card p-4">
+            <BalanceChart points={series} today={today} name={`${account.name} balance`} />
+          </div>
         </div>
 
         <section aria-label="Activity" className="min-w-0">

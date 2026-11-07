@@ -237,12 +237,7 @@ export function Sidebar() {
       >
         <Glyph size={19} weight={active ? 'fill' : 'regular'} className={`relative ${active ? '' : 'text-ink-2'}`} aria-hidden />
         <span className="relative flex-1">{t.label}</span>
-        {i === 1 && inbox > 0 ? (
-          <span className="num relative rounded-full bg-bad-fill px-1.5 text-caption font-semibold text-white">
-            {inbox}
-            <span className="sr-only"> to review</span>
-          </span>
-        ) : null}
+        {i === 1 && inbox > 0 ? <span className="sr-only">, {inbox} to review</span> : null}
       </Link>
     );
   };
@@ -331,4 +326,3 @@ export function useShortcuts(desktop: boolean) {
     return () => window.removeEventListener('keydown', onKey);
   }, [desktop, navigate]);
 }
-
