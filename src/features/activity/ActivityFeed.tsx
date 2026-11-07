@@ -2,8 +2,8 @@
 // filters, saved filters, and the day-grouped list with day totals, swipe actions, a long-press
 // menu and multi-select. Instant and offline: it filters the in-memory ledger.
 //
-// Performance: each day is one `content-visibility: auto` section and days are added a page at a
-// time as you scroll, so 10,000 rows never mount at once.
+// Performance: each day is one `content-visibility: auto` section. The first 30 days mount initially;
+// more day groups are added as you scroll so the rendered list grows in bounded pages.
 
 import { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Copy, MagnifyingGlass, SlidersHorizontal, Trash, X } from '@phosphor-icons/react';
