@@ -165,3 +165,4 @@ Last updated: 2026-11-07 (Wave 3 subagents G, H, I stopped at user request after
    - `src/features/insights/InsightsScreen.tsx`: render `<NotesList />` from `src/features/claude/NotesList.tsx`.
 4. **Run full checks & Visual QA:**
    - `npm run typecheck`, `npm test`, `cd supabase/functions && npx -y deno check api/index.ts`, `npm run build`, and Playwright visual QA on all new `/settings/*` routes.
+
