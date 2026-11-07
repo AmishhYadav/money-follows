@@ -3,29 +3,42 @@
 // All math is delegated to `_shared/core/*` modules — never re-implemented here.
 
 import {
-  date,
   int,
   text,
   ToolError,
   type Tool,
 } from '../toolkit.ts';
-import { addDays, currentMonth, periodOf, previousPeriod } from '../../_shared/core/dates.ts';
-import { formatMoney } from '../../_shared/core/money.ts';
-import { effectiveExpense, effectiveIncome } from '../../_shared/core/ledger.ts';
+import {
+  addDays,
+  daysLeftIn,
+  localDateOf,
+  localMinutesOf,
+  periodOf,
+  weekdayOf,
+} from '../../_shared/core/dates.ts';
+import {
+  accountBalances,
+  incomeOf,
+  linesByTxn,
+  spendParts,
+} from '../../_shared/core/ledger.ts';
 import {
   evaluateBudgets,
   forecastMonthEnd,
   indexSpend,
-  needsWantsBreakdown,
-  obligationsIn,
-  plannedForPeriod,
   safeToSpend,
 } from '../../_shared/core/budget.ts';
-import { accountBalances, netWorth } from '../../_shared/core/networth.ts';
+import { netWorth, ratesFromTransactions } from '../../_shared/core/networth.ts';
 import { owedTotals, personBalances } from '../../_shared/core/people.ts';
-import { detectRecurring, upcoming } from '../../_shared/core/recurrence.ts';
-import { goalPlan, goalProgress } from '../../_shared/core/goals.ts';
-import { searchTransactions, totalsOf } from '../../_shared/core/search.ts';
+import {
+  detectRecurring,
+  obligationsIn,
+  paidOccurrences,
+  upcoming,
+  type DetectInput,
+} from '../../_shared/core/recurrence.ts';
+import { goalPlan, goalProgress, plannedForPeriod } from '../../_shared/core/goals.ts';
+import { groupByDay, searchTransactions, totalsOf } from '../../_shared/core/search.ts';
 import { suggestCategories } from '../../_shared/core/predict.ts';
 import { payeeKey } from '../../_shared/core/text.ts';
 import {
@@ -45,120 +58,160 @@ import {
   weekdayPattern,
   yearReview,
 } from '../../_shared/core/reports.ts';
-import type { ISODate, TransactionLine, Weekday } from '../../_shared/core/types.ts';
+import type { LocalDate, Transaction } from '../../_shared/core/types.ts';
 import {
+  fmtMoney,
   loadUserDataset,
+  optDate,
   resolveAccount,
   resolveCategory,
   resolveGroup,
   resolvePerson,
 } from './shared.ts';
 
-function groupLinesByTx(lines: readonly TransactionLine[]): Map<string, TransactionLine[]> {
-  const map = new Map<string, TransactionLine[]>();
-  for (const l of lines) {
-    if (l.deleted_at) continue;
-    const list = map.get(l.transaction_id);
-    if (list) list.push(l);
-    else map.set(l.transaction_id, [l]);
-  }
-  return map;
-}
-
 export const readTools: Tool[] = [
   {
     name: 'money_overview',
+    title: 'Money overview',
+    annotations: { readOnlyHint: true },
     description:
-      'Complete snapshot of the user’s finances today: current budget period spending, income, net, overall and category budgets, safe-to-spend per day, month-end forecast, account balances, net worth, who owes whom, upcoming bills in the next 7 days, active savings goals, and count of inbox items awaiting review. Amounts in numeric fields are integer minor units (paise: 100 = ₹1.00) matching the app core directly, accompanied by formatted currency strings.',
+      'Complete snapshot of the user’s finances today: current budget period spending, income, net, overall and category budgets, safe-to-spend per day, month-end forecast, account balances, net worth, who owes whom, upcoming bills in the next 7 days, active savings goals, and count of inbox items awaiting review. Numeric amounts are integer minor units (paise: 100 = ₹1.00) matching the app core directly, accompanied by formatted currency strings.',
     inputSchema: {
       type: 'object',
       properties: {
         as_of: {
           type: 'string',
-          description: 'Optional YYYY-MM-DD date to anchor the overview (defaults to today in the user’s timezone).',
+          description:
+            'Optional YYYY-MM-DD date to anchor the overview (defaults to today in the user’s timezone).',
         },
       },
       additionalProperties: false,
     },
     run: async (a, ctx) => {
       const ds = await loadUserDataset(ctx);
-      const today = date(a, 'as_of') ?? ds.today;
-      const period = periodOf(today, ds.profile.month_start_day || 1);
-      const linesByTx = groupLinesByTx(ds.lines);
+      const today = optDate(a.as_of, 'as_of') ?? ds.today;
+      const startDay = ds.profile.month_start_day || 1;
+      const period = periodOf(today, startDay);
+      const linesMap = linesByTxn(ds.lines);
+      const expenseCatIds = new Set(
+        ds.categories.filter((c) => !c.deleted_at && c.kind === 'expense').map((c) => c.id),
+      );
+      const isExpenseCategory = (id: string | null) => !!id && expenseCatIds.has(id);
 
-      // Period income & spending using core ledger + budget modules
-      const spendIdx = indexSpend(ds.transactions, linesByTx, ds.categories, period);
-      let periodIncome = 0;
-      let periodExpenseAll = 0;
-      for (const tx of ds.transactions) {
-        if (tx.deleted_at) continue;
-        if (tx.date < period.start || tx.date > period.end) continue;
-        periodIncome += effectiveIncome(tx);
-        periodExpenseAll += effectiveExpense(tx);
+      const dateMap = new Map<string, LocalDate>();
+      for (const t of ds.transactions) {
+        if (!t.deleted_at) dateMap.set(t.id, localDateOf(t.occurred_at, ds.timeZone));
       }
 
-      const budgetEvals = evaluateBudgets({
-        period,
-        today,
+      const spendIdx = indexSpend(
+        ds.transactions,
+        dateMap,
+        linesMap,
+        isExpenseCategory,
+        startDay,
+      );
+      const periodSpend = spendIdx.get(period.start) ?? {
+        total: 0,
+        byCategory: new Map(),
+        fixed: 0,
+      };
+
+      let periodIncome = 0;
+      let periodExpenseAll = 0;
+      for (const t of ds.transactions) {
+        if (t.deleted_at) continue;
+        const d = dateMap.get(t.id)!;
+        if (d < period.start || d > period.end) continue;
+        periodIncome += incomeOf(t, isExpenseCategory);
+        for (const p of spendParts(t, linesMap.get(t.id), isExpenseCategory)) {
+          periodExpenseAll += p.amount;
+        }
+      }
+
+      const budgetSet = evaluateBudgets({
         budgets: ds.budgets,
         overrides: ds.budgetOverrides,
         categories: ds.categories,
-        transactions: ds.transactions,
-        linesByTx,
-      });
-
-      const overallEval = budgetEvals.find((b) => b.category_id === null) ?? null;
-      const categoryEvals = budgetEvals.filter((b) => b.category_id !== null);
-      const plannedTotal = plannedForPeriod(ds.budgets, ds.budgetOverrides, period);
-      const obligations = obligationsIn(ds.recurrings, ds.transactions, period, today);
-      const safe = safeToSpend({
+        index: spendIdx,
         period,
         today,
-        budgetTotal: plannedTotal,
-        spentSoFar: spendIdx.total,
-        obligationsRemaining: obligations.remainingTotal,
+        startDay,
       });
+
+      const balances = accountBalances(
+        ds.accounts,
+        ds.transactions,
+        ds.settlements,
+        ds.timeZone,
+        ds.currency,
+      );
+      const rates = ratesFromTransactions(ds.transactions, ds.currency);
+      const nw = netWorth(ds.accounts, balances, rates, ds.currency);
+
+      const rulesById = new Map(ds.recurrings.map((r) => [r.id, r]));
+      const paidSet = paidOccurrences(ds.transactions, (id) => dateMap.get(id), rulesById);
+      const reservedBills = obligationsIn(ds.recurrings, period, today, {
+        paid: paidSet,
+        currency: ds.currency,
+      });
+
+      const goalProgMap = goalProgress(ds.goals, ds.goalMoves, balances);
+      const plannedGoals = plannedForPeriod(goalProgMap.values(), period, today);
+      const daysLeft = daysLeftIn(period, today);
+      const overallLimit = budgetSet.overall?.available ?? 0;
+
+      const safePerDay = safeToSpend({
+        limit: overallLimit,
+        spent: periodSpend.total,
+        reserved: reservedBills,
+        plannedGoals,
+        daysLeft,
+      });
+
       const forecast = forecastMonthEnd({
+        spent: periodSpend.total,
+        fixedSpent: periodSpend.fixed,
+        reserved: reservedBills,
+        limit: budgetSet.overall ? budgetSet.overall.available : null,
         period,
         today,
-        budgetTotal: plannedTotal,
-        transactions: ds.transactions,
-        linesByTx,
-        categories: ds.categories,
-        obligationsRemaining: obligations.remainingTotal,
       });
-      const needsWants = needsWantsBreakdown(spendIdx, ds.categories, periodIncome);
 
-      // Accounts & net worth using core networth module
-      const balancesMap = accountBalances(ds.accounts, ds.transactions, today);
-      const nw = netWorth(ds.accounts, ds.transactions, ds.loans, today);
-
-      // People & splits using core people module
-      const pBalances = personBalances(ds.people, ds.transactions, ds.shares, ds.settlements);
+      const pBalances = personBalances(ds.transactions, ds.shares, ds.settlements);
       const owed = owedTotals(pBalances);
+      const upcomingItems = upcoming(ds.recurrings, today, addDays(today, 7), today, {
+        paid: paidSet,
+      });
 
-      // Upcoming bills in next 7 days using core recurrence module
-      const upcomingBills = upcoming(ds.recurrings, today, 7, ds.transactions);
+      const catById = new Map(ds.categories.map((c) => [c.id, c]));
+      const personById = new Map(ds.people.map((p) => [p.id, p]));
 
-      // Goals using core goals module
       const activeGoals = ds.goals
         .filter((g) => !g.archived && !g.deleted_at)
         .map((g) => {
-          const prog = goalProgress(g, ds.goalMoves);
-          const plan = goalPlan(g, ds.goalMoves, today);
+          const prog = goalProgMap.get(g.id)!;
+          const plan = goalPlan({
+            target: g.target,
+            saved: prog.saved,
+            targetDate: g.target_date,
+            today,
+            start: g.created_at ? localDateOf(g.created_at, ds.timeZone) : undefined,
+            startSaved: g.starting_amount,
+          });
           return {
             id: g.id,
             name: g.name,
-            target_amount: g.target_amount,
-            target_formatted: formatMoney(g.target_amount, ds.currency),
+            target: g.target,
+            target_formatted: fmtMoney(g.target, ds.currency),
             saved: prog.saved,
-            saved_formatted: formatMoney(prog.saved, ds.currency),
-            remaining: prog.remaining,
-            pct: prog.pct,
+            saved_formatted: fmtMoney(prog.saved, ds.currency),
+            left: prog.left,
+            fraction: prog.fraction,
+            reached: prog.reached,
             target_date: g.target_date,
             status: plan.status,
-            per_month: plan.perMonth,
             per_week: plan.perWeek,
+            per_month: plan.perMonth,
           };
         });
 
@@ -168,99 +221,101 @@ export const readTools: Tool[] = [
           !t.deleted_at &&
           (t.kind === 'expense' || t.kind === 'income') &&
           t.category_id === null &&
-          !linesByTx.has(t.id),
+          !linesMap.has(t.id),
       ).length;
-
-      const catById = new Map(ds.categories.map((c) => [c.id, c]));
 
       return {
         today,
-        timezone: ds.profile.timezone,
+        timezone: ds.timeZone,
         currency: ds.currency,
         unit: 'minor (integer paise: 100 = 1.00 major unit)',
         period: {
           start: period.start,
           end: period.end,
-          label: period.label,
-          spent: spendIdx.total,
-          spent_formatted: formatMoney(spendIdx.total, ds.currency),
+          month: period.month,
+          spent: periodSpend.total,
+          spent_formatted: fmtMoney(periodSpend.total, ds.currency),
+          spent_fixed: periodSpend.fixed,
           spent_all_including_excluded: periodExpenseAll,
           income: periodIncome,
-          income_formatted: formatMoney(periodIncome, ds.currency),
-          net: periodIncome - spendIdx.total,
-          net_formatted: formatMoney(periodIncome - spendIdx.total, ds.currency),
-          planned_budget: plannedTotal,
-          planned_budget_formatted: formatMoney(plannedTotal, ds.currency),
-          overall_budget: overallEval,
-          category_budgets: categoryEvals.map((b) => ({
+          income_formatted: fmtMoney(periodIncome, ds.currency),
+          net: periodIncome - periodSpend.total,
+          net_formatted: fmtMoney(periodIncome - periodSpend.total, ds.currency),
+          overall_budget: budgetSet.overall
+            ? {
+                ...budgetSet.overall,
+                available_formatted: fmtMoney(budgetSet.overall.available, ds.currency),
+                spent_formatted: fmtMoney(budgetSet.overall.spent, ds.currency),
+                left_formatted: fmtMoney(budgetSet.overall.left, ds.currency),
+              }
+            : null,
+          category_budgets: budgetSet.categories.map((b) => ({
             ...b,
-            category_name: b.category_id ? (catById.get(b.category_id)?.name ?? 'Unknown') : 'Overall',
-            available_formatted: formatMoney(b.available, ds.currency),
-            spent_formatted: formatMoney(b.spent, ds.currency),
-            left_formatted: formatMoney(b.left, ds.currency),
+            category_name: b.categoryId ? (catById.get(b.categoryId)?.name ?? 'Unknown') : 'Overall',
+            available_formatted: fmtMoney(b.available, ds.currency),
+            spent_formatted: fmtMoney(b.spent, ds.currency),
+            left_formatted: fmtMoney(b.left, ds.currency),
           })),
-          safe_to_spend: {
-            ...safe,
-            safe_per_day_formatted: formatMoney(safe.safePerDay, ds.currency),
-            uncommitted_formatted: formatMoney(safe.uncommitted, ds.currency),
-          },
+          safe_to_spend_per_day: safePerDay,
+          safe_to_spend_per_day_formatted: fmtMoney(safePerDay, ds.currency),
+          days_left: daysLeft,
+          reserved_bills: reservedBills,
+          planned_goals: plannedGoals,
           forecast: {
             ...forecast,
-            projected_formatted: formatMoney(forecast.projected, ds.currency),
+            projected_formatted: fmtMoney(forecast.projected, ds.currency),
           },
-          obligations: {
-            paid_total: obligations.paidTotal,
-            remaining_total: obligations.remainingTotal,
-            remaining_count: obligations.remaining.length,
-          },
-          needs_wants_savings: needsWants,
         },
         net_worth: {
-          ...nw,
-          net_worth_formatted: formatMoney(nw.netWorth, ds.currency),
-          assets_formatted: formatMoney(nw.assets, ds.currency),
-          debt_formatted: formatMoney(nw.debt, ds.currency),
+          assets: nw.assets,
+          assets_formatted: fmtMoney(nw.assets, ds.currency),
+          liabilities: nw.liabilities,
+          liabilities_formatted: fmtMoney(nw.liabilities, ds.currency),
+          net: nw.net,
+          net_formatted: fmtMoney(nw.net, ds.currency),
+          by_type: nw.byType,
         },
         accounts: ds.accounts
-          .filter((acc) => !acc.archived)
+          .filter((acc) => !acc.archived && !acc.deleted_at)
           .map((acc) => {
-            const bal = balancesMap.get(acc.id) ?? acc.opening_balance;
+            const bal = balances.get(acc.id) ?? acc.opening_balance;
             return {
               id: acc.id,
               name: acc.name,
-              kind: acc.kind,
+              type: acc.type,
+              currency: acc.currency,
               balance: bal,
-              balance_formatted: formatMoney(bal, ds.currency),
+              balance_formatted: fmtMoney(bal, acc.currency),
               credit_limit: acc.credit_limit,
               include_in_net_worth: acc.include_in_net_worth,
             };
           }),
         people: {
-          you_are_owed: owed.youAreOwed,
-          you_are_owed_formatted: formatMoney(owed.youAreOwed, ds.currency),
-          you_owe: owed.youOwe,
-          you_owe_formatted: formatMoney(owed.youOwe, ds.currency),
-          net: owed.net,
-          net_formatted: formatMoney(owed.net, ds.currency),
-          open_balances: pBalances
-            .filter((b) => b.net !== 0)
-            .map((b) => ({
-              person_id: b.person.id,
-              name: b.person.name,
-              net: b.net,
-              net_formatted: formatMoney(Math.abs(b.net), ds.currency),
-              direction: b.net > 0 ? 'owes_you' : 'you_owe',
+          owed_to_me: owed.owedToMe,
+          owed_to_me_formatted: fmtMoney(owed.owedToMe, ds.currency),
+          i_owe: owed.iOwe,
+          i_owe_formatted: fmtMoney(owed.iOwe, ds.currency),
+          net: owed.owedToMe - owed.iOwe,
+          net_formatted: fmtMoney(owed.owedToMe - owed.iOwe, ds.currency),
+          open_balances: [...pBalances.entries()]
+            .filter(([, bal]) => bal !== 0)
+            .map(([personId, bal]) => ({
+              person_id: personId,
+              name: personById.get(personId)?.name ?? personId,
+              balance: bal,
+              balance_formatted: fmtMoney(Math.abs(bal), ds.currency),
+              direction: bal > 0 ? 'owes_you' : 'you_owe',
             })),
         },
-        upcoming_7_days: upcomingBills.map((u) => ({
+        upcoming_7_days: upcomingItems.map((u) => ({
           recurring_id: u.recurring.id,
           name: u.recurring.name,
           kind: u.recurring.kind,
-          due_date: u.dueDate,
-          days_until: u.daysUntil,
+          date: u.date,
+          type: u.type,
+          in_days: u.inDays,
           amount: u.recurring.amount,
-          amount_formatted: formatMoney(u.recurring.amount, ds.currency),
-          status: u.status,
+          amount_formatted: fmtMoney(u.recurring.amount, u.recurring.currency),
         })),
         goals: activeGoals,
         inbox: {
@@ -282,6 +337,8 @@ export const readTools: Tool[] = [
 
   {
     name: 'list_categories',
+    title: 'List categories & entities',
+    annotations: { readOnlyHint: true },
     description:
       'List the user’s two-level category tree (expense and income), payment modes, accounts, people, and groups with their IDs.',
     inputSchema: {
@@ -298,7 +355,7 @@ export const readTools: Tool[] = [
       const ds = await loadUserDataset(ctx);
       const includeArchived = a.include_archived === true;
 
-      const cats = ds.categories.filter((c) => includeArchived || !c.archived);
+      const cats = ds.categories.filter((c) => !c.deleted_at && (includeArchived || !c.archived));
       const roots = cats.filter((c) => c.parent_id === null);
       const childrenByParent = new Map<string, typeof cats>();
       for (const c of cats) {
@@ -342,38 +399,40 @@ export const readTools: Tool[] = [
           budget_type: c.budget_type,
         })),
         accounts: ds.accounts
-          .filter((acc) => includeArchived || !acc.archived)
+          .filter((acc) => !acc.deleted_at && (includeArchived || !acc.archived))
           .map((acc) => ({
             id: acc.id,
             name: acc.name,
-            kind: acc.kind,
+            type: acc.type,
             currency: acc.currency,
             archived: acc.archived,
           })),
         payment_modes: ds.modes
-          .filter((m) => includeArchived || !m.archived)
+          .filter((m) => !m.deleted_at && (includeArchived || !m.archived))
           .map((m) => ({
             id: m.id,
+            key: m.key,
             name: m.name,
-            kind: m.kind,
-            account_id: m.account_id,
+            icon: m.icon,
             archived: m.archived,
           })),
         people: ds.people
-          .filter((p) => includeArchived || !p.archived)
+          .filter((p) => !p.deleted_at && (includeArchived || !p.archived))
           .map((p) => ({
             id: p.id,
             name: p.name,
             phone: p.phone,
+            upi_id: p.upi_id,
           })),
         groups: ds.groups
-          .filter((g) => includeArchived || !g.archived)
+          .filter((g) => !g.deleted_at && (includeArchived || !g.archived))
           .map((g) => ({
             id: g.id,
             name: g.name,
+            kind: g.kind,
             emoji: g.emoji,
             member_person_ids: ds.groupMembers
-              .filter((gm) => gm.group_id === g.id)
+              .filter((gm) => !gm.deleted_at && gm.group_id === g.id)
               .map((gm) => gm.person_id),
           })),
       };
@@ -382,18 +441,23 @@ export const readTools: Tool[] = [
 
   {
     name: 'search_transactions',
+    title: 'Search transactions',
+    annotations: { readOnlyHint: true },
     description:
-      'Search and filter transactions using the core search engine. Supports query operators (`>500`, `100..500`, `#tag`, `@person`, `cat:food`, `acc:hdfc`, `mode:upi`, `is:split`, `is:review`, `is:recurring`, `is:income`, `is:transfer`, `before:YYYY-MM-DD`, `after:YYYY-MM-DD`, `on:YYYY-MM`) as well as explicit filters.',
+      'Search and filter transactions using the core search engine. Supports query operators (`>500`, `500-1000`, `#tag`, `@person`, `cat:food`, `acct:hdfc`, `mode:upi`, `is:split`, `is:review`, `is:income`, `is:transfer`, `before:YYYY-MM-DD`, `after:YYYY-MM-DD`, `date:YYYY-MM`) as well as explicit filters.',
     inputSchema: {
       type: 'object',
       properties: {
         query: {
           type: 'string',
-          description: 'Free-text and operator query string (e.g. "swiggy >300 on:2026-11").',
+          description: 'Free-text and operator query string (e.g. "swiggy >300 date:2026-11").',
         },
         date_from: { type: 'string', description: 'Inclusive start date (YYYY-MM-DD).' },
         date_to: { type: 'string', description: 'Inclusive end date (YYYY-MM-DD).' },
-        category: { type: 'string', description: 'Filter by category ID or name (includes child categories).' },
+        category: {
+          type: 'string',
+          description: 'Filter by category ID or name (includes child categories).',
+        },
         account: { type: 'string', description: 'Filter by account ID or name.' },
         person: { type: 'string', description: 'Filter by person ID or name.' },
         kind: {
@@ -414,36 +478,54 @@ export const readTools: Tool[] = [
     },
     run: async (a, ctx) => {
       const ds = await loadUserDataset(ctx);
-      const rawQuery = text(a, 'query') ?? '';
-      const dateFrom = date(a, 'date_from');
-      const dateTo = date(a, 'date_to');
-      const catRef = text(a, 'category');
-      const accRef = text(a, 'account');
-      const personRef = text(a, 'person');
-      const kindFilter = text(a, 'kind');
+      const rawQuery = text(a.query, 'query', { optional: true }) ?? '';
+      const dateFrom = optDate(a.date_from, 'date_from');
+      const dateTo = optDate(a.date_to, 'date_to');
+      const catRef = text(a.category, 'category', { optional: true });
+      const accRef = text(a.account, 'account', { optional: true });
+      const personRef = text(a.person, 'person', { optional: true });
+      const kindFilter = text(a.kind, 'kind', { optional: true });
       const needsReview = typeof a.needs_review === 'boolean' ? a.needs_review : undefined;
-      const limit = int(a, 'limit', { min: 1, max: 500 }) ?? 100;
+      const limit = int(a.limit, 'limit', { min: 1, max: 500, fallback: 100 });
 
-      const linesByTx = groupLinesByTx(ds.lines);
+      const linesMap = linesByTxn(ds.lines);
       const sharesByTx = new Map<string, typeof ds.shares>();
+      const sharePeople = new Map<string, string[]>();
       for (const sh of ds.shares) {
         if (sh.deleted_at) continue;
-        const list = sharesByTx.get(sh.transaction_id);
-        if (list) list.push(sh);
+        const arr = sharesByTx.get(sh.transaction_id);
+        if (arr) arr.push(sh);
         else sharesByTx.set(sh.transaction_id, [sh]);
+        if (sh.person_id) {
+          const pArr = sharePeople.get(sh.transaction_id);
+          if (pArr) pArr.push(sh.person_id);
+          else sharePeople.set(sh.transaction_id, [sh.person_id]);
+        }
       }
 
-      let matched = searchTransactions(ds.transactions, rawQuery, {
-        categories: new Map(ds.categories.map((c) => [c.id, c])),
-        accounts: new Map(ds.accounts.map((ac) => [ac.id, ac])),
-        modes: new Map(ds.modes.map((m) => [m.id, m])),
-        people: new Map(ds.people.map((p) => [p.id, p])),
-        linesByTx,
-        sharesByTx,
-      });
+      const dateMap = new Map<string, LocalDate>();
+      for (const t of ds.transactions) {
+        if (!t.deleted_at) dateMap.set(t.id, localDateOf(t.occurred_at, ds.timeZone));
+      }
 
-      if (dateFrom) matched = matched.filter((t) => t.date >= dateFrom);
-      if (dateTo) matched = matched.filter((t) => t.date <= dateTo);
+      let matched = searchTransactions(
+        ds.transactions.filter((t) => !t.deleted_at),
+        rawQuery,
+        {
+          timeZone: ds.timeZone,
+          currency: ds.currency,
+          categories: new Map(ds.categories.map((c) => [c.id, c])),
+          accounts: new Map(ds.accounts.map((ac) => [ac.id, ac])),
+          modes: new Map(ds.modes.map((m) => [m.id, m])),
+          people: new Map(ds.people.map((p) => [p.id, p])),
+          sharePeople,
+          dateOf: dateMap,
+        },
+        ds.today,
+      );
+
+      if (dateFrom) matched = matched.filter((t) => (dateMap.get(t.id) ?? '') >= dateFrom);
+      if (dateTo) matched = matched.filter((t) => (dateMap.get(t.id) ?? '') <= dateTo);
       if (kindFilter) matched = matched.filter((t) => t.kind === kindFilter);
       if (needsReview !== undefined) matched = matched.filter((t) => t.needs_review === needsReview);
 
@@ -458,7 +540,7 @@ export const readTools: Tool[] = [
         ]);
         matched = matched.filter((t) => {
           if (t.category_id && validCatIds.has(t.category_id)) return true;
-          const txLines = linesByTx.get(t.id);
+          const txLines = linesMap.get(t.id);
           return txLines ? txLines.some((l) => l.category_id && validCatIds.has(l.category_id)) : false;
         });
       }
@@ -474,61 +556,83 @@ export const readTools: Tool[] = [
         const person = resolvePerson(ds.people, personRef);
         if (!person) throw new ToolError(`Person "${personRef}" not found.`);
         matched = matched.filter((t) => {
-          if (t.person_id === person.id || t.paid_by_person_id === person.id) return true;
+          if (t.paid_by_person_id === person.id) return true;
           const sh = sharesByTx.get(t.id);
           return sh ? sh.some((s) => s.person_id === person.id) : false;
         });
       }
 
-      const totals = totalsOf(matched, linesByTx);
+      const expenseCatIds = new Set(
+        ds.categories.filter((c) => !c.deleted_at && c.kind === 'expense').map((c) => c.id),
+      );
+      const isExpenseCategory = (id: string | null) => !!id && expenseCatIds.has(id);
+
+      const groups = groupByDay(
+        matched,
+        (t: Transaction) => dateMap.get(t.id) ?? localDateOf(t.occurred_at, ds.timeZone),
+        linesMap,
+        isExpenseCategory,
+      );
+      const totals = totalsOf(groups);
+
       const catById = new Map(ds.categories.map((c) => [c.id, c]));
       const accById = new Map(ds.accounts.map((ac) => [ac.id, ac]));
       const modeById = new Map(ds.modes.map((m) => [m.id, m]));
       const personById = new Map(ds.people.map((p) => [p.id, p]));
 
-      const slice = matched.slice(0, limit).map((t) => ({
-        id: t.id,
-        date: t.date,
-        kind: t.kind,
-        amount: t.amount,
-        amount_formatted: formatMoney(t.amount, ds.currency),
-        my_share: t.my_share,
-        effective_expense: effectiveExpense(t),
-        effective_income: effectiveIncome(t),
-        payee: t.payee,
-        note: t.note,
-        category_id: t.category_id,
-        category_name: t.category_id ? (catById.get(t.category_id)?.name ?? null) : null,
-        account_id: t.account_id,
-        account_name: accById.get(t.account_id)?.name ?? null,
-        to_account_id: t.to_account_id,
-        mode_id: t.mode_id,
-        mode_name: t.mode_id ? (modeById.get(t.mode_id)?.name ?? null) : null,
-        tags: t.tags,
-        needs_review: t.needs_review,
-        exclude_from_budget: t.exclude_from_budget,
-        source: t.source,
-        shares: (sharesByTx.get(t.id) ?? []).map((s) => ({
-          person_id: s.person_id,
-          person_name: personById.get(s.person_id)?.name ?? null,
-          amount: s.amount,
-        })),
-        lines: (linesByTx.get(t.id) ?? []).map((l) => ({
-          category_id: l.category_id,
-          category_name: l.category_id ? (catById.get(l.category_id)?.name ?? null) : null,
-          amount: l.amount,
-          note: l.note,
-        })),
-      }));
+      const slice = matched.slice(0, limit).map((t) => {
+        const d = dateMap.get(t.id) ?? localDateOf(t.occurred_at, ds.timeZone);
+        const spent = spendParts(t, linesMap.get(t.id), isExpenseCategory).reduce(
+          (s, p) => s + p.amount,
+          0,
+        );
+        const inc = incomeOf(t, isExpenseCategory);
+        return {
+          id: t.id,
+          date: d,
+          occurred_at: t.occurred_at,
+          kind: t.kind,
+          amount: t.amount,
+          amount_formatted: fmtMoney(t.amount, t.currency),
+          amount_base: t.amount_base,
+          my_share: t.my_share,
+          effective_expense: spent,
+          effective_income: inc,
+          payee: t.payee,
+          note: t.note,
+          category_id: t.category_id,
+          category_name: t.category_id ? (catById.get(t.category_id)?.name ?? null) : null,
+          account_id: t.account_id,
+          account_name: t.account_id ? (accById.get(t.account_id)?.name ?? null) : null,
+          to_account_id: t.to_account_id,
+          mode_id: t.mode_id,
+          mode_name: t.mode_id ? (modeById.get(t.mode_id)?.name ?? null) : null,
+          tags: t.tags,
+          needs_review: t.needs_review,
+          exclude_from_budget: t.exclude_from_budget,
+          source: t.source,
+          shares: (sharesByTx.get(t.id) ?? []).map((s) => ({
+            person_id: s.person_id,
+            person_name: s.person_id ? (personById.get(s.person_id)?.name ?? null) : 'You',
+            amount: s.amount,
+          })),
+          lines: (linesMap.get(t.id) ?? []).map((l) => ({
+            category_id: l.category_id,
+            category_name: l.category_id ? (catById.get(l.category_id)?.name ?? null) : null,
+            amount: l.amount,
+            note: l.note,
+          })),
+        };
+      });
 
       return {
         currency: ds.currency,
         totals: {
           ...totals,
-          spent_formatted: formatMoney(totals.spent, ds.currency),
-          income_formatted: formatMoney(totals.income, ds.currency),
+          spent_formatted: fmtMoney(totals.spent, ds.currency),
+          income_formatted: fmtMoney(totals.income, ds.currency),
           net: totals.income - totals.spent,
-          net_formatted: formatMoney(totals.income - totals.spent, ds.currency),
+          net_formatted: fmtMoney(totals.income - totals.spent, ds.currency),
         },
         returned_count: slice.length,
         has_more: matched.length > slice.length,
@@ -539,8 +643,10 @@ export const readTools: Tool[] = [
 
   {
     name: 'get_report',
+    title: 'Get financial report',
+    annotations: { readOnlyHint: true },
     description:
-      'Run any of the app’s 14 core financial reports (`spending_by_category`, `compare_periods`, `monthly_series`, `cash_flow`, `money_flow`, `heatmap`, `weekday_pattern`, `top_payees`, `by_mode`, `forecast`, `subscriptions`, `group`, `recap`, `year_review`). Calls `_shared/core/reports.ts` directly so totals match the app identically.',
+      'Run any of the app’s 14 core financial reports (`spending_by_category`, `compare_periods`, `monthly_series`, `cash_flow`, `money_flow`, `heatmap`, `weekday_pattern`, `top_payees`, `by_mode`, `forecast`, `subscriptions`, `group`, `recap`, `year_review`). Calls `_shared/core/reports.ts` directly so every total and summary sentence matches the app identically.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -572,17 +678,10 @@ export const readTools: Tool[] = [
           type: 'string',
           description: 'Period end YYYY-MM-DD (defaults to current budget period end).',
         },
-        prev_from: {
-          type: 'string',
-          description: 'Comparison period start YYYY-MM-DD (for compare_periods; defaults to previous budget period).',
-        },
-        prev_to: {
-          type: 'string',
-          description: 'Comparison period end YYYY-MM-DD (for compare_periods).',
-        },
         parent_category: {
           type: 'string',
-          description: 'Optional parent category ID or name to drill down into subcategories (for spending_by_category).',
+          description:
+            'Optional parent category ID or name to drill down into subcategories (for spending_by_category).',
         },
         group: {
           type: 'string',
@@ -594,101 +693,138 @@ export const readTools: Tool[] = [
         },
         months: {
           type: 'integer',
-          description: 'Number of months for monthly_series (default 12).',
+          description: 'Number of months for monthly_series (default 6).',
         },
       },
       additionalProperties: false,
     },
     run: async (a, ctx) => {
       const ds = await loadUserDataset(ctx);
-      const kind = text(a, 'kind') ?? 'spending_by_category';
-      const defaultPeriod = periodOf(ds.today, ds.profile.month_start_day || 1);
-      const start = (date(a, 'date_from') ?? defaultPeriod.start) as ISODate;
-      const end = (date(a, 'date_to') ?? defaultPeriod.end) as ISODate;
-      if (start > end) {
-        throw new ToolError(`date_from (${start}) cannot be after date_to (${end}).`);
+      const kind = text(a.kind, 'kind', { optional: true }) ?? 'spending_by_category';
+      const startDay = ds.profile.month_start_day || 1;
+      const defaultPeriod = periodOf(ds.today, startDay);
+      const from = optDate(a.date_from, 'date_from') ?? defaultPeriod.start;
+      const to = optDate(a.date_to, 'date_to') ?? defaultPeriod.end;
+      if (from > to) {
+        throw new ToolError(`date_from (${from}) cannot be after date_to (${to}).`);
       }
 
-      const range = {
-        start,
-        end,
-        label: start === defaultPeriod.start && end === defaultPeriod.end ? defaultPeriod.label : `${start} – ${end}`,
-      };
-      const prevDef = previousPeriod(defaultPeriod, ds.profile.month_start_day || 1);
-      const prevRange = {
-        start: (date(a, 'prev_from') ?? prevDef.start) as ISODate,
-        end: (date(a, 'prev_to') ?? prevDef.end) as ISODate,
-        label: prevDef.label,
-      };
+      const targetPeriod =
+        from === defaultPeriod.start && to === defaultPeriod.end
+          ? defaultPeriod
+          : periodOf(from, startDay);
+
+      const linesMap = linesByTxn(ds.lines);
+      const dateMap = new Map<string, LocalDate>();
+      for (const t of ds.transactions) {
+        if (!t.deleted_at) dateMap.set(t.id, localDateOf(t.occurred_at, ds.timeZone));
+      }
 
       const books = buildBooks({
-        transactions: ds.transactions,
-        lines: ds.lines,
+        txns: ds.transactions,
+        lines: linesMap,
         categories: ds.categories,
-        accounts: ds.accounts,
         modes: ds.modes,
-        people: ds.people,
-        groups: ds.groups,
-        groupMembers: ds.groupMembers,
-        shares: ds.shares,
-        settlements: ds.settlements,
-        recurrings: ds.recurrings,
-        budgets: ds.budgets,
-        overrides: ds.budgetOverrides,
-        currency: ds.currency,
+        timeZone: ds.timeZone,
+        dateOf: dateMap,
+        fmt: { currency: ds.currency, format: ds.profile.number_format },
       });
 
       switch (kind) {
         case 'spending_by_category': {
-          const parentRef = text(a, 'parent_category');
+          const parentRef = text(a.parent_category, 'parent_category', { optional: true });
           const parentCat = parentRef ? resolveCategory(ds.categories, parentRef) : null;
           if (parentRef && !parentCat) {
             throw new ToolError(`Parent category "${parentRef}" not found.`);
           }
-          const report = spendingByCategory(books, range, parentCat?.id ?? null);
-          return { kind, currency: ds.currency, period: range, ...report };
+          const report = spendingByCategory(books, from, to, parentCat?.id);
+          return { kind, currency: ds.currency, ...report };
         }
         case 'compare_periods': {
-          const report = comparePeriods(books, range, prevRange);
-          return { kind, currency: ds.currency, current_period: range, previous_period: prevRange, ...report };
+          const report = comparePeriods(books, targetPeriod, ds.today, startDay);
+          return { kind, currency: ds.currency, ...report };
         }
         case 'monthly_series': {
-          const count = int(a, 'months', { min: 1, max: 36 }) ?? 12;
-          const endMonth = end.slice(0, 7) || currentMonth(ds.today);
-          const report = monthlySeries(books, endMonth, count);
-          return { kind, currency: ds.currency, end_month: endMonth, months: count, ...report };
+          const count = int(a.months, 'months', { min: 1, max: 36, fallback: 6 });
+          const report = monthlySeries(books, ds.today, startDay, count);
+          return { kind, currency: ds.currency, months: count, ...report };
         }
         case 'cash_flow': {
-          const report = cashFlow(books, range);
-          return { kind, currency: ds.currency, period: range, ...report };
+          const report = cashFlow(books, from, to);
+          return { kind, currency: ds.currency, from, to, ...report };
         }
         case 'money_flow': {
-          const report = moneyFlow(books, range);
-          return { kind, currency: ds.currency, period: range, ...report };
+          const report = moneyFlow(books, from, to);
+          return { kind, currency: ds.currency, from, to, ...report };
         }
         case 'heatmap': {
-          const report = heatmap(books, range);
-          return { kind, currency: ds.currency, period: range, ...report };
+          const report = heatmap(books, from, to);
+          return { kind, currency: ds.currency, ...report };
         }
         case 'weekday_pattern': {
-          const report = weekdayPattern(books, range);
-          return { kind, currency: ds.currency, period: range, ...report };
+          const report = weekdayPattern(books, from, to);
+          return { kind, currency: ds.currency, from, to, ...report };
         }
         case 'top_payees': {
-          const report = topPayees(books, range);
-          return { kind, currency: ds.currency, period: range, ...report };
+          const report = topPayees(books, from, to);
+          return { kind, currency: ds.currency, from, to, ...report };
         }
         case 'by_mode': {
-          const report = byMode(books, range);
-          return { kind, currency: ds.currency, period: range, ...report };
+          const report = byMode(books, from, to);
+          return { kind, currency: ds.currency, from, to, ...report };
         }
         case 'forecast': {
-          const report = forecastReport(books, range, ds.today);
-          return { kind, currency: ds.currency, period: range, ...report };
+          const expenseCatIds = new Set(
+            ds.categories.filter((c) => !c.deleted_at && c.kind === 'expense').map((c) => c.id),
+          );
+          const spendIdx = indexSpend(
+            ds.transactions,
+            dateMap,
+            linesMap,
+            (id) => !!id && expenseCatIds.has(id),
+            startDay,
+          );
+          const budgetSet = evaluateBudgets({
+            budgets: ds.budgets,
+            overrides: ds.budgetOverrides,
+            categories: ds.categories,
+            index: spendIdx,
+            period: targetPeriod,
+            today: ds.today,
+            startDay,
+          });
+          const rulesById = new Map(ds.recurrings.map((r) => [r.id, r]));
+          const paidSet = paidOccurrences(ds.transactions, (id) => dateMap.get(id), rulesById);
+          const reserved = obligationsIn(ds.recurrings, targetPeriod, ds.today, {
+            paid: paidSet,
+            currency: ds.currency,
+          });
+          const report = forecastReport(books, targetPeriod, ds.today, {
+            limit: budgetSet.overall ? budgetSet.overall.available : null,
+            reserved,
+          });
+          return { kind, currency: ds.currency, ...report };
         }
         case 'subscriptions': {
-          const report = subscriptionsPerYear(books);
-          const detected = detectRecurring(ds.transactions, ds.recurrings);
+          const report = subscriptionsPerYear(ds.recurrings, books.say);
+          const detectInputs: DetectInput[] = ds.transactions
+            .filter((t) => !t.deleted_at)
+            .map((t) => ({
+              id: t.id,
+              date: dateMap.get(t.id) ?? localDateOf(t.occurred_at, ds.timeZone),
+              amount: t.amount_base,
+              payee: t.payee,
+              payee_id: t.payee_id,
+              kind: t.kind,
+              category_id: t.category_id,
+              account_id: t.account_id,
+              mode_id: t.mode_id,
+              recurring_id: t.recurring_id,
+            }));
+          const detected = detectRecurring(detectInputs, {
+            today: ds.today,
+            existing: ds.recurrings,
+          });
           return {
             kind,
             currency: ds.currency,
@@ -697,21 +833,25 @@ export const readTools: Tool[] = [
           };
         }
         case 'group': {
-          const groupRef = text(a, 'group');
-          const grp = groupRef ? resolveGroup(ds.groups, groupRef) : ds.groups[0] ?? null;
+          const groupRef = text(a.group, 'group', { optional: true });
+          const grp = groupRef ? resolveGroup(ds.groups, groupRef) : (ds.groups[0] ?? null);
           if (!grp) {
             throw new ToolError('Specify a valid group name or ID for the "group" report.');
           }
-          const report = groupReport(books, grp.id);
-          return { kind, currency: ds.currency, group_id: grp.id, ...report };
+          const report = groupReport(books, grp.id, grp.name);
+          return { kind, currency: ds.currency, ...report };
         }
         case 'recap': {
-          const report = recap(books, range, prevRange);
-          return { kind, currency: ds.currency, period: range, ...report };
+          const report = recap(books, targetPeriod, ds.today, startDay);
+          return { kind, currency: ds.currency, ...report };
         }
         case 'year_review': {
-          const yr = int(a, 'year', { min: 2000, max: 2100 }) ?? Number(ds.today.slice(0, 4));
-          const report = yearReview(books, yr);
+          const yr = int(a.year, 'year', {
+            min: 2000,
+            max: 2100,
+            fallback: Number(ds.today.slice(0, 4)),
+          });
+          const report = yearReview(books, yr, ds.today);
           return { kind, currency: ds.currency, ...report };
         }
         default:
@@ -722,8 +862,10 @@ export const readTools: Tool[] = [
 
   {
     name: 'get_uncategorized',
+    title: 'Get inbox & uncategorized transactions',
+    annotations: { readOnlyHint: true },
     description:
-      'Fetch transactions that need attention: inbox rows awaiting review (`needs_review: true`) and/or uncategorized expenses/income (`category_id: null`), along with suggested categories from payee memory and active rules.',
+      'Fetch transactions that need attention: inbox rows awaiting review (`needs_review: true`) and/or uncategorized expenses/income (`category_id: null`), along with suggested categories from payee memory (`suggestCategories`) and active rules.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -740,40 +882,49 @@ export const readTools: Tool[] = [
     },
     run: async (a, ctx) => {
       const ds = await loadUserDataset(ctx);
-      const limit = int(a, 'limit', { min: 1, max: 250 }) ?? 100;
+      const limit = int(a.limit, 'limit', { min: 1, max: 250, fallback: 100 });
       const includeReviewedUncat = a.include_reviewed_uncategorized !== false;
-      const linesByTx = groupLinesByTx(ds.lines);
+      const linesMap = linesByTxn(ds.lines);
       const catById = new Map(ds.categories.map((c) => [c.id, c]));
       const accById = new Map(ds.accounts.map((ac) => [ac.id, ac]));
 
-      const expensePool = ds.categories.filter((c) => !c.archived && c.kind === 'expense').map((c) => c.id);
-      const incomePool = ds.categories.filter((c) => !c.archived && c.kind === 'income').map((c) => c.id);
+      const expensePool = ds.categories
+        .filter((c) => !c.archived && !c.deleted_at && c.kind === 'expense')
+        .map((c) => c.id);
+      const incomePool = ds.categories
+        .filter((c) => !c.archived && !c.deleted_at && c.kind === 'income')
+        .map((c) => c.id);
+
       const historyItems = ds.transactions
         .filter((t) => !t.deleted_at && t.category_id)
         .slice(0, 200)
-        .map((t) => ({
-          category_id: t.category_id,
-          hour: 12,
-          weekday: (new Date(`${t.date}T12:00:00Z`).getUTCDay() as Weekday),
-        }));
+        .map((t) => {
+          const d = localDateOf(t.occurred_at, ds.timeZone);
+          return {
+            category_id: t.category_id,
+            hour: Math.floor(localMinutesOf(t.occurred_at, ds.timeZone) / 60),
+            weekday: weekdayOf(d),
+          };
+        });
 
       const matching = ds.transactions.filter((t) => {
         if (t.deleted_at) return false;
         const isUncat =
           (t.kind === 'expense' || t.kind === 'income') &&
           t.category_id === null &&
-          !linesByTx.has(t.id);
+          !linesMap.has(t.id);
         if (t.needs_review) return true;
         if (includeReviewedUncat && isUncat) return true;
         return false;
       });
 
       const items = matching.slice(0, limit).map((t) => {
+        const d = localDateOf(t.occurred_at, ds.timeZone);
         const pool = t.kind === 'income' ? incomePool : expensePool;
         const suggestedIds = suggestCategories({
-          payeeKey: t.payee_key || payeeKey(t.payee),
-          hour: 12,
-          weekday: (new Date(`${t.date}T12:00:00Z`).getUTCDay() as Weekday),
+          payeeKey: payeeKey(t.payee ?? ''),
+          hour: Math.floor(localMinutesOf(t.occurred_at, ds.timeZone) / 60),
+          weekday: weekdayOf(d),
           history: historyItems,
           payees: ds.payees,
           pool,
@@ -782,19 +933,19 @@ export const readTools: Tool[] = [
 
         return {
           id: t.id,
-          date: t.date,
+          date: d,
+          occurred_at: t.occurred_at,
           kind: t.kind,
           amount: t.amount,
-          amount_formatted: formatMoney(t.amount, ds.currency),
+          amount_formatted: fmtMoney(t.amount, t.currency),
           payee: t.payee,
           note: t.note,
-          raw_text: t.raw_text,
           source: t.source,
           needs_review: t.needs_review,
           category_id: t.category_id,
           category_name: t.category_id ? (catById.get(t.category_id)?.name ?? null) : null,
           account_id: t.account_id,
-          account_name: accById.get(t.account_id)?.name ?? null,
+          account_name: t.account_id ? (accById.get(t.account_id)?.name ?? null) : null,
           tags: t.tags,
           suggested_categories: suggestedIds.map((cid) => ({
             id: cid,
@@ -820,7 +971,7 @@ export const readTools: Tool[] = [
           enabled: r.enabled,
         })),
         categories: ds.categories
-          .filter((c) => !c.archived)
+          .filter((c) => !c.archived && !c.deleted_at)
           .map((c) => ({
             id: c.id,
             name: c.name,
@@ -831,6 +982,3 @@ export const readTools: Tool[] = [
     },
   },
 ];
-
-// Re-export addDays so unused-import checks never complain if needed in callers
-export { addDays };
