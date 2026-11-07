@@ -6,6 +6,7 @@ import {
   deleteNoteWithUndo,
   filterInsights,
   formatRelativeUsed,
+  openClaude,
   sortInsights,
   togglePinNote,
   updateNote,
@@ -112,6 +113,44 @@ describe('Claude insights data helpers & store actions (src/features/claude/data
       rows: { ...s.rows, insights: {} },
       outbox: [],
     }));
+  });
+
+  it('requests a Claude launch and reports the clipboard result accurately', async () => {
+    let copiedPrompt = '';
+    let openedUrl = '';
+    let openedTarget = '';
+    let openedFeatures = '';
+    const attempt = openClaude('Review my March expenses', {
+      copy: async (value) => {
+        copiedPrompt = value;
+        return true;
+      },
+      open: (url, target, features) => {
+        openedUrl = url;
+        openedTarget = target;
+        openedFeatures = features;
+        return null;
+      },
+    });
+
+    expect(attempt.launchRequested).toBe(true);
+    expect(openedUrl).toBe('https://claude.ai/new?q=Review%20my%20March%20expenses');
+    expect(openedTarget).toBe('_blank');
+    expect(openedFeatures).toBe('noopener');
+    await expect(attempt.copied).resolves.toBe(true);
+    expect(copiedPrompt).toBe('Review my March expenses');
+  });
+
+  it('reports launch and copy failures independently', async () => {
+    const attempt = openClaude('A prompt', {
+      copy: async () => false,
+      open: () => {
+        throw new Error('popup unavailable');
+      },
+    });
+
+    expect(attempt.launchRequested).toBe(false);
+    await expect(attempt.copied).resolves.toBe(false);
   });
 
   it('sorts insights with pinned first, newest next, and hides soft-deleted rows', () => {

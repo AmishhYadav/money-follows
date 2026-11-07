@@ -1,6 +1,6 @@
 # Wave 3 Status & Complete Build Inventory
 
-Last updated: 2026-11-07 (Wave 3 subagents G, H, I stopped at user request after writing their modules, screens, server handlers, and test suites).
+Last updated: 2026-11-07 (paused at user request after Wave 3 integration work; see the current verification snapshot and remaining checklist below).
 
 ---
 
@@ -11,7 +11,7 @@ Last updated: 2026-11-07 (Wave 3 subagents G, H, I stopped at user request after
 | **Phase 0** | Design system, core money/ledger/dates, local-first store & sync, shell, Home & Quick Add prototypes, QA harness | **Complete & verified** (`82b6b7e`–`64898db`) |
 | **Wave 1** | **A** Quick Add + Activity · **B** Accounts, categories, modes · **C** Home + budgets | **Complete, wired & verified** (`7465094`–`ed7d1d1`) |
 | **Wave 2** | **D** People, splits, groups, share links · **E** Recurring, bills, loans, goals, tick · **F** Insights, reports, recaps, charts | **Complete, wired & verified** (`79c4f8b`–`bdcc758`, 539/539 tests passing) |
-| **Wave 3** | **G** Capture, rules, import/export · **H** Claude MCP connector · **I** Trust, lock, notifications, FX, settings | **Code & tests written on disk** (`447c6bc`–`391a339`); awaiting lead wiring & type/helper alignment (see Section 5) |
+| **Wave 3** | **G** Capture, rules, import/export · **H** Claude MCP connector · **I** Trust, lock, notifications, FX, settings | **Mostly implemented and integrated** (routes, shell lock, server handlers, Insights notes, core helper exports, clipboard assist); paused before final G fixes and full verification (see Sections 4–5) |
 
 ---
 
@@ -123,46 +123,30 @@ Last updated: 2026-11-07 (Wave 3 subagents G, H, I stopped at user request after
 
 ---
 
-## 4. Current Test Suite Status
+## 4. Verification Snapshot (Paused)
 
-- **Passing test files (34 files, 608 passing tests):**
-  - All 30 Wave 1 & Wave 2 test files (539 tests)
-  - `tests/core-notifications.test.ts` (19 tests)
-  - `tests/mcp.test.ts` (16 tests)
-  - `tests/claude.test.ts` (10 tests)
-  - `tests/lock.test.ts` (6 tests)
-  - `tests/settings.test.ts` (6 tests)
-  - Plus 12 passing tests inside `core-sms`, `core-dedupe`, `core-csv`
+- Current `main` / `origin/main`: `f6c636d` (`refactor: align MCP transaction rules, dedupe keys, and tests`).
+- One local uncommitted change remains: `tests/claude.test.ts` (adds prompt launch/copy success and failure coverage).
+- Focused H suites passed **32 tests** across MCP and Claude. Focused I suites passed **85 tests**; I also reports its Deno check passed.
+- `tests/capture.test.ts` now exists and covers capture routes, bearer auth, production URL paths, and dedupe. G reported one case-sensitive expectation mismatch (`chai`/`Chai`) plus remaining focused parser/CSV failures.
+- The latest `npm run typecheck` failed on three G-owned errors in `supabase/functions/api/capture.ts`:
+  1. account fallback reads `Account.is_default`, which is not in the schema;
+  2. a VAPID test fallback uses `privateKey` instead of the current `privateJwk` shape;
+  3. `formatCaptureNotificationBody` is called with the wrong number of arguments.
+- The complete repository test suite, final full typecheck, `npm run build`, `deno check api/index.ts`, and visual QA across the new Settings routes have **not** been run in this pass.
 
----
+## 5. Remaining Wave 3 Work (Resume Checklist)
 
-## 5. Remaining Wave 3 Lead Integration & Cleanup Checklist (Next Session)
+1. Fix the three `capture.ts` type errors listed above and the reported focused G test failures. Re-run the capture handler tests and the SMS, quick-text, rules, dedupe, and CSV suites.
+2. Review the uncommitted `tests/claude.test.ts` change, then preserve or commit it with the rest of the Wave 3 work.
+3. Run the full acceptance checks: `npm run typecheck`, `npm test`, `cd supabase/functions && npx -y deno check api/index.ts`, and `npm run build`.
+4. Run Playwright visual QA on all new `/settings/*` routes, including iPhone and Mac views.
+5. Update the stale Wave 3 summary in `HANDOFF.md` after verification, then stop at the Wave 3 hold point. Do not deploy or apply the pending tick migration as part of this work.
 
-1. **Export missing small helpers in lead-owned core files (`text.ts`, `dates.ts`, `types.ts`):**
-   - `supabase/functions/_shared/core/text.ts`: export `fold(s)` (lowercase + NFKD accent strip + trim) and `cleanPayee(s)` (cleaned display merchant name) expected by Agent G's `sms.ts`, `dedupe.ts`, `rules.ts`, `csv.ts`, `quicktext.ts`.
-   - `supabase/functions/_shared/core/dates.ts`: export `isISODate(s)` (`/^\d{4}-\d{2}-\d{2}$/` + valid calendar check) and `todayISO(tz?)` expected by Agent G's `quicktext.ts`, `csv.ts`, and `capture/keys.ts`.
-   - `supabase/functions/_shared/core/types.ts`: export type aliases `ISODate = LocalDate` and `UUID = string` expected by Agent G's modules.
-2. **Fix TypeScript mismatches in Agent G's UI screens (`src/features/{capture,rules,dataio}/**`):**
-   - Align imports with actual UI kit (`Card` from `@/ui/Card`, `Glyph` from `@/ui/icons`, store helpers `put`/`putAll`/`patch`/`remove`/`useDB` from `@/data/store`, `useTable` from `@/data/hooks`, and `Transaction` field names `amount` / `amount_base` instead of `native_amount`).
-   - Add `tests/capture.test.ts` for `/capture/text`, `/capture/sms`, `/capture/summary` handler tests.
-3. **Wire Wave 3 Routes & Components (Lead-owned files):**
-   - `src/app/routes.tsx`: register
-     - `settings` → `src/features/settings/SettingsScreen` (`SettingsScreen`)
-     - `settings/appearance` → `src/features/settings/AppearanceSettings` (`AppearanceSettings`)
-     - `settings/privacy` → `src/features/settings/PrivacySettings` (`PrivacySettings`)
-     - `settings/notifications` → `src/features/settings/NotificationsSettings` (`NotificationsSettings`)
-     - `settings/currency` → `src/features/settings/CurrencySettings` (`CurrencySettings`)
-     - `settings/data` → `src/features/settings/DataSettings` (`DataSettings`)
-     - `settings/claude` → `src/features/claude/ClaudeScreen` (`ClaudeScreen`)
-     - `settings/shortcuts` → `src/features/capture/ShortcutsScreen` (`ShortcutsScreen`)
-     - `settings/sms` → `src/features/capture/SmsSetup` (`SmsSetup`)
-     - `settings/rules` → `src/features/rules/RulesScreen` (`RulesScreen`)
-     - `settings/rules/:id` → `src/features/rules/RuleScreen` (`RuleScreen`)
-     - `settings/import` → `src/features/dataio/ImportWizard` (`ImportWizard`)
-     - `settings/export` → `src/features/dataio/ExportScreen` (`ExportScreen`)
-   - `src/app/App.tsx`: wrap `<Shell />` in `<LockGate>` from `src/features/lock/LockGate.tsx`.
-   - `supabase/functions/api/index.ts`: wire `mcp: handleMcp` (`./mcp.ts`) and `capture: handleCapture` (`./capture.ts`), removing them from `later`.
-   - `src/features/insights/InsightsScreen.tsx`: render `<NotesList />` from `src/features/claude/NotesList.tsx`.
-4. **Run full checks & Visual QA:**
-   - `npm run typecheck`, `npm test`, `cd supabase/functions && npx -y deno check api/index.ts`, `npm run build`, and Playwright visual QA on all new `/settings/*` routes.
+## 6. Completed Lead Integration
 
+- Added the capture-facing exports `fold`, `cleanPayee`, `isISODate`, `todayISO`, `ISODate`, and `UUID`.
+- Registered Settings, capture, rules, import/export, and Claude routes; mounted `LockGate`; routed `mcp` and `capture` in `api/index.ts`; rendered Claude notes in Insights.
+- Mounted the user-triggered Clipboard Assist in Quick Add. Clipboard reads happen after a tap, and adding a parsed item requires a separate confirmation.
+- Aligned capture token storage/revocation to the existing `access_tokens` schema; generated Shortcuts use Authorization bearer headers rather than putting the secret in the URL.
+- Integrated H/I audit fixes for shared-core dedupe/rules, unsupported foreign-currency writes, truthful Claude prompt feedback, amount masking, base-currency safeguards, cloud-delete session handling, lock cover behavior, and FX date validation.
