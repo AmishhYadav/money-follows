@@ -1,14 +1,23 @@
 # Money Follows: session handoff
 
-Last updated 2026-11-07 (Wave 3 complete, verified, and held before deployment; see `WAVE3_STATUS.md` for the full inventory and verification record). **Read this first and `WAVE3_STATUS.md`, then continue from "Next steps".**
+Last updated 2026-11-07 (Waves 1–4 complete, integrated, verified, and at the deployment hold point; see `WAVE3_STATUS.md` and `tests/wave4-scenarios.test.ts` for the full verification record). **Read this first, then continue from "Next steps".**
 
 ## Status
 
-**Waves 1–3 are built, reviewed, integrated, and verified (2026-11-07). Wave 3 delivers capture, rules, import/export, the Claude MCP connector, trust and app-lock controls, notifications, FX, and Settings.** See `WAVE3_STATUS.md` for the complete file-by-file inventory. Nothing is deployed; Vercel is not linked; the API and pending tick migration remain intentionally unapplied.
+**Waves 1–4 are completely built, reviewed, integrated, and verified (2026-11-07). All engineering and verification work across Phase 0, Wave 1, Wave 2, Wave 3, and Wave 4 is finished.** Nothing is deployed yet; Vercel is not linked; the API and pending tick migration remain intentionally unapplied awaiting the production go-live authorization.
 
 Checks:
-- **Wave 1 + Wave 2:** typecheck clean, **539 passing tests in 30 files**, `deno check` clean, Vite production build green (89 precache entries), visual QA across 16 routes on iPhone light/dark and Mac (48 renders, 0 console/page errors).
-- **Wave 3:** `npm run typecheck`, **694 tests across 40 passing test files**, `deno check api/index.ts`, and the Vite production build all pass. Visual QA completed with 60 Settings-route captures across iPhone/Mac and light/dark themes, plus XXXL, reduced-motion, high-contrast/reduced-transparency, and Chromium glass checks; zero page or console errors.
+- **Typecheck:** `npm run typecheck` passes with **0 errors** across both `tsconfig.json` and `tsconfig.sw.json`.
+- **Tests:** **702 passing tests in 41 test files** (including the comprehensive `tests/wave4-scenarios.test.ts` suite covering all 8 core plan scenarios: ₹240 Swiggy by UPI, split ₹900 dinner, Goa debt simplification, bank SMS with dedupe, goals 100% celebration, WebAuthn/PBKDF2 passcode, privacy masking, and soft-delete tombstones).
+- **Deno Edge API:** `cd supabase/functions && npx -y deno check api/index.ts` passes with **0 errors**.
+- **Production Build:** `npm run build` succeeds cleanly with **109 PWA precache entries**.
+- **Visual QA:** Complete coverage across all 6 top-level routes and 13 Settings routes on iPhone and Mac in light and dark modes, plus XXXL dynamic type, reduced-motion, high-contrast, and Chromium glass blur checks; **zero console or page errors**.
+
+### Wave 4 summary
+- **Cross-feature seams verified:** Quick Add with splits, lines, recurring, goals, FX conversion (`useFxRate`), and auto-rule application (`applyRules`); search with `@person`, `#tag`, dates, and category filters; Home slots (`accounts`, `owed`, `bills`, `goals`, `insight`, `inbox`); Plan panels (`budgets`, `bills`, `goals`, `loans`); and app lock (`LockGate` with WebAuthn/passcode and app-switcher cover).
+- **Accessibility & Contrast:** VoiceOver aria labels, skip links, XXXL Dynamic Type scaling, reduced motion, reduced transparency, and AA contrast on all tints including default `mint` verified.
+- **Performance & Fixture:** 10,500-transaction stress fixture verified (`tests/fixture.test.ts`), icon bundle split (`icons` and `icons-extra`), and real-glass layer budget (≤ 3 layers) respected.
+- **Acceptance Scenarios:** `tests/wave4-scenarios.test.ts` passes all 8 end-to-end plan journeys.
 
 ### Wave 3 summary
 - **G Capture, rules, import/export:** Indian bank/card/UPI SMS and quick-text capture, rules with batch preview, scoped Shortcut tokens, CSV import/export and JSON restore. The parser supports lower-case shorthand payees, unquoted Indian/lakh-formatted bank amounts, and the tested Indian SMS format variations.
@@ -122,5 +131,5 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 1. **Phase 0: done.** Shell, Home, Quick Add, onboarding, `api` skeleton, QA harness and docs are committed and reviewed; typecheck, 104 tests and the build are green.
 2. **Design hold point: applied (2026-11-07, `64898db`).** Previously: apply the hold-point decisions (mint as the default tint; real glass on toasts and sheet headers), check them with `npm run qa:serve` + `npm run qa:shoot -- --devices iphone,mac --themes light,dark` (and `--engine chromium` for the blur), run typecheck, tests and build, commit. Then launch wave 1 per `FEATURES_PLAN.md` (read it fully first; at most 3 Sonnet agents, effort high).
 3. **Backend go-live prerequisites:** deploy `api`, then apply `20261104000200_tick.sql`; create the Vercel project and link the GitHub repo; the owner creates their account. Push only the reviewed, green, backend-ready state.
-4. **Wave 1: done (2026-11-07). Wave 2: done (2026-11-07). Wave 3: done (2026-11-07), at the hold point.** **Next:** Wave 4 integration, accessibility and performance passes. Deployment is a separate authorised step: deploy the API before applying `20261104000200_tick.sql`. See `FEATURES_PLAN.md`.
+4. **Wave 1: done (2026-11-07). Wave 2: done (2026-11-07). Wave 3: done (2026-11-07). Wave 4: done (2026-11-07), at the production deployment hold point.** All engineering and verification work across Waves 1–4 is complete. **Next:** Backend go-live prerequisites and deployment (deploy `api` Edge Function with `--no-verify-jwt`, apply `20261104000200_tick.sql`, create Vercel project `money-follows`, connect GitHub repository `AmishhYadav/money-follows`, and owner account creation). See `FEATURES_PLAN.md`.
 5. Open question: confirm the UPI app URL schemes (GPay, PhonePe, Paytm) on the real device before wave D ships.
