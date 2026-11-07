@@ -138,6 +138,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
   const fx = useFxRate(currency, date, fmt.currency);
   const amount = evaluate(expr, currency);
   const fxRate = editing && currency === start.currency && date === start.date ? start.fx_rate ?? fx.rate ?? undefined : fx.rate ?? undefined;
+  const needsFxRate = currency.toUpperCase() !== fmt.currency.toUpperCase() && !(Number.isFinite(fxRate) && (fxRate ?? 0) > 0);
   const account = accounts.find((a) => a.id === accountId);
   const toAccount = accounts.find((a) => a.id === toAccountId);
   const predicted = usePredicted(kind, categories, payee);
@@ -202,9 +203,8 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
   const applyTemplate = (t: Template) => {
     haptic();
     const p = prefillFromTemplate(t);
-    const t0 = start;
     setKind(t.kind);
-    if (p.amount) setExpr(exprFromMinor(p.amount, t0.currency));
+    if (p.amount) setExpr(exprFromMinor(p.amount, currency));
     setCategoryId(p.category_id ?? null);
     if (p.account_id) setAccountId(p.account_id);
     setToAccountId(p.to_account_id ?? toAccountId);
@@ -229,6 +229,11 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
     }
     if (kind === 'transfer' && (!accountId || !toAccountId || accountId === toAccountId)) {
       setPicker(!accountId || accountId === toAccountId ? 'account' : 'to');
+      haptic('warning');
+      return;
+    }
+    if (needsFxRate) {
+      if (!fx.loading) void fx.refresh();
       haptic('warning');
       return;
     }
@@ -369,8 +374,23 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
             <span className="mr-[0.04em] inline-block align-[0.36em] text-[0.5em] font-semibold">{symbol}</span>
             {exprText}
           </p>
-          <p className="mt-1 h-5 text-subhead text-ink-2" role={nudge === 'amount' ? 'alert' : undefined}>
-            {hasOperator(expr) && amount ? `= ${amountLabel}` : nudge === 'amount' ? 'Enter an amount' : amount && currency !== fmt.currency ? `≈ ${money(convertedAmount)}${fxRate ? ` · 1 ${currency} = ${Number(fxRate.toFixed(4))} ${fmt.currency}` : ''}` : ''}
+          <p className="mt-1 min-h-5 text-subhead text-ink-2" role={needsFxRate ? (fx.loading ? 'status' : 'alert') : nudge === 'amount' ? 'alert' : undefined}>
+            {needsFxRate
+              ? fx.loading
+                ? 'Loading exchange rate…'
+                : <>
+                    Exchange rate unavailable.{' '}
+                    <button type="button" className="font-semibold text-tint underline underline-offset-2" onClick={() => void fx.refresh()}>
+                      Try again
+                    </button>
+                  </>
+              : hasOperator(expr) && amount
+                ? `= ${amountLabel}`
+                : nudge === 'amount'
+                  ? 'Enter an amount'
+                  : amount && currency.toUpperCase() !== fmt.currency.toUpperCase()
+                    ? `≈ ${money(convertedAmount)}${fxRate ? ` · 1 ${currency} = ${Number(fxRate.toFixed(4))} ${fmt.currency}${fx.source === 'fallback' ? ' · reference rate' : ''}` : ''}`
+                    : ''}
           </p>
         </div>
 

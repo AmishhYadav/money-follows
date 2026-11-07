@@ -56,7 +56,7 @@ function formatInsightMeta(item: Insight): string {
 
 const mdComponents: Components = {
   h1: ({ children }) => (
-    <h2 className="mt-6 mb-2 text-title-3 font-semibold tracking-tight text-ink first:mt-0">
+    <h2 className="mt-6 mb-2 text-title3 font-semibold tracking-tight text-ink first:mt-0">
       {children}
     </h2>
   ),
@@ -92,7 +92,7 @@ const mdComponents: Components = {
   code: ({ className, children }) => {
     const isBlock = Boolean(className?.includes('language-'));
     if (isBlock) {
-      return <code className=" font-mono text-footnote text-ink">{children}</code>;
+      return <code className="font-mono text-footnote text-ink">{children}</code>;
     }
     return (
       <code className="rounded-[6px] bg-surface-2 px-1.5 py-0.5 font-mono text-footnote text-ink">
@@ -172,8 +172,8 @@ export function NoteReaderSheet({
         open={open}
         onClose={onClose}
         title={note.kind === 'monthly_review' ? 'Monthly review' : 'Note from Claude'}
-        size="lg"
-        right={
+        size="large"
+        trailing={
           <IconButton
             label={note.pinned ? 'Unpin note' : 'Pin note'}
             onClick={handlePin}
@@ -184,7 +184,7 @@ export function NoteReaderSheet({
       >
         <div className="pb-4">
           <div className="mb-4">
-            <h2 className="text-title-2 font-bold tracking-tight text-ink">{note.title}</h2>
+            <h2 className="text-title2 font-bold tracking-tight text-ink">{note.title}</h2>
             <p className="mt-1 text-footnote text-ink-2">{formatInsightMeta(note)}</p>
           </div>
 
@@ -238,8 +238,8 @@ export function NoteReaderSheet({
         actions={[
           {
             label: 'Delete note',
-            destructive: true,
-            onClick: () => {
+            tone: 'destructive',
+            onSelect: () => {
               deleteNoteWithUndo(note.id);
               onClose();
             },
@@ -279,14 +279,10 @@ export function NotesList({
         }
       >
         <Row
-          leading={
-            <span className="grid size-9 place-items-center rounded-[10px] bg-surface-2 text-ink">
-              <Sparkle size={18} weight="regular" />
-            </span>
-          }
+          icon={<Sparkle size={18} weight="regular" />}
           title="Ask Claude for a monthly review"
           subtitle="Opens Claude and saves the written review here"
-          trailing={<ArrowUpRight size={16} weight="bold" className="text-ink-3" aria-hidden />}
+          accessory={<ArrowUpRight size={16} weight="bold" className="text-ink-3" aria-hidden />}
           onClick={() => {
             haptic('tick');
             openClaude(buildMonthlyReviewPrompt(ctx));
@@ -303,18 +299,16 @@ export function NotesList({
         {visible.map((item) => (
           <Row
             key={item.id}
-            leading={
-              <span className="grid size-9 place-items-center rounded-[10px] bg-surface-2 text-ink">
-                {item.kind === 'monthly_review' ? (
-                  <CalendarBlank size={18} weight="regular" />
-                ) : (
-                  <Note size={18} weight="regular" />
-                )}
-              </span>
+            icon={
+              item.kind === 'monthly_review' ? (
+                <CalendarBlank size={18} weight="regular" />
+              ) : (
+                <Note size={18} weight="regular" />
+              )
             }
             title={item.title}
             subtitle={`${formatInsightMeta(item)} · ${stripPlainPreview(item.content)}`}
-            trailing={
+            accessory={
               item.pinned ? (
                 <PushPin size={15} weight="fill" className="text-ink-2" aria-label="Pinned" />
               ) : undefined

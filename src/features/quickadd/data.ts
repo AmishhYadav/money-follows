@@ -136,6 +136,12 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
   const state = useDB.getState();
   const now = opts.now ?? new Date();
   const base = state.profile?.base_currency ?? 'INR';
+  if (
+    d.currency.toUpperCase() !== base.toUpperCase() &&
+    (!Number.isFinite(d.fx_rate) || (d.fx_rate ?? 0) <= 0)
+  ) {
+    throw new Error('An exchange rate is required before saving a foreign-currency transaction.');
+  }
   const before = opts.editId ? (state.rows.transactions[opts.editId] ?? null) : null;
   const ruleResult =
     d.kind === 'transfer'
@@ -165,13 +171,13 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
       }
     : d;
   const payee_id = rememberPayee(draft, now);
-  const rate = draft.currency === base ? 1 : (draft.fx_rate ?? 1);
+  const rate = draft.currency.toUpperCase() === base.toUpperCase() ? 1 : draft.fx_rate!;
   const fields = {
     kind: draft.kind,
     amount: draft.amount,
     currency: draft.currency,
     fx_rate: rate,
-    amount_base: draft.currency === base ? draft.amount : convert(draft.amount, rate, draft.currency, base),
+    amount_base: draft.currency.toUpperCase() === base.toUpperCase() ? draft.amount : convert(draft.amount, rate, draft.currency, base),
     account_id: draft.account_id,
     to_account_id: draft.kind === 'transfer' ? draft.to_account_id : null,
     to_amount: null,

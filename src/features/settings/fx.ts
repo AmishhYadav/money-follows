@@ -172,7 +172,12 @@ export function mergeFxRows(incoming: FxRow[]): FxRow[] {
  * Pull recent rows from Supabase `fx_rates`, falling back to frankfurter.app when `fx_rates` is
  * empty or offline.
  */
-export async function refreshFxRates(baseCurrency: Currency = 'INR'): Promise<FxRow[]> {
+export interface FxRefreshResult {
+  rows: FxRow[];
+  refreshed: boolean;
+}
+
+export async function refreshFxRates(baseCurrency: Currency = 'INR'): Promise<FxRefreshResult> {
   try {
     const { data, error } = await supabase
       .from('fx_rates')
@@ -180,14 +185,17 @@ export async function refreshFxRates(baseCurrency: Currency = 'INR'): Promise<Fx
       .order('day', { ascending: false })
       .limit(200);
     if (!error && data && data.length > 0) {
-      return mergeFxRows(
+      return {
+        rows: mergeFxRows(
         data.map((r: { day: string; base: string; quote: string; rate: number | string }) => ({
           day: r.day,
           base: r.base,
           quote: r.quote,
           rate: Number(r.rate),
         })),
-      );
+        ),
+        refreshed: true,
+      };
     }
   } catch {
     // Fall through to frankfurter
@@ -206,12 +214,12 @@ export async function refreshFxRates(baseCurrency: Currency = 'INR'): Promise<Fx
           rows.push({ day, base, quote, rate: roundRate(perBase) });
         }
       }
-      return mergeFxRows(rows);
+      if (rows.length) return { rows: mergeFxRows(rows), refreshed: true };
     }
   } catch {
     // Offline: keep cached rows
   }
-  return memoryRows;
+  return { rows: memoryRows, refreshed: false };
 }
 
 export interface UseFxRateResult {
@@ -220,6 +228,7 @@ export interface UseFxRateResult {
   day: LocalDate | null;
   source: 'identity' | 'table' | 'history' | 'fallback';
   loading: boolean;
+  refreshError: string | null;
   refresh: () => Promise<void>;
 }
 
@@ -236,6 +245,7 @@ export function useFxRate(from: Currency, date?: LocalDate, to?: Currency): UseF
 
   const [rows, setRows] = useState<FxRow[]>(() => memoryRows);
   const [loading, setLoading] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
 
   useEffect(() => {
     const sync = () => setRows(memoryRows);
@@ -247,8 +257,12 @@ export function useFxRate(from: Currency, date?: LocalDate, to?: Currency): UseF
 
   const refresh = useCallback(async () => {
     setLoading(true);
+    setRefreshError(null);
     try {
-      await refreshFxRates(target);
+      const result = await refreshFxRates(target);
+      if (!result.refreshed) setRefreshError('Could not refresh exchange rates. Showing saved reference rates when available.');
+    } catch {
+      setRefreshError('Could not refresh exchange rates. Showing saved reference rates when available.');
     } finally {
       setLoading(false);
     }
@@ -288,6 +302,7 @@ export function useFxRate(from: Currency, date?: LocalDate, to?: Currency): UseF
   return {
     ...resolved,
     loading,
+    refreshError,
     refresh,
   };
 }

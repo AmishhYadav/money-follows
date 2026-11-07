@@ -1,11 +1,11 @@
 // Data hooks, store actions, and pure helpers for the Claude connector and saved Insights notes.
 
 import { useMemo } from 'react';
-import { periodOf } from '@core/dates';
+import { periodOf, zonedNow } from '@core/dates';
 import { fmtMonthKey } from '@core/format';
 import type { Insight, LocalDate } from '@core/types';
-import { useStore } from '@/data/store';
-import { useClock, useLive, useProfile } from '@/data/hooks';
+import { alive, patch, put, remove, restore, rowBase, useDB } from '@/data/store';
+import { useProfile, useTable, useTimeZone } from '@/data/hooks';
 import {
   CLAUDE_CONNECTORS_URL,
   connectorUrl,
@@ -14,11 +14,13 @@ import {
   openClaude,
   revokeConnectors,
   savedConnectorUrl,
-  type ConnectorInfo,
+  type ConnectorRow,
 } from '@/lib/claude';
 import { haptic } from '@/lib/haptics';
 import { toast } from '@/ui/Toast';
 import type { PromptContext } from './prompts';
+
+export type ConnectorInfo = ConnectorRow;
 
 export {
   CLAUDE_CONNECTORS_URL,
@@ -28,7 +30,7 @@ export {
   openClaude,
   revokeConnectors,
   savedConnectorUrl,
-  type ConnectorInfo,
+  type ConnectorRow,
 };
 
 /**
@@ -67,27 +69,35 @@ export function filterInsights(rows: readonly Insight[], filter: InsightFilter =
 }
 
 export function useClaudeNotes(filter: InsightFilter = {}): Insight[] {
-  const raw = useStore((s) => s.insights);
+  const map = useTable('insights');
   return useMemo(
-    () => filterInsights(raw, { kind: filter.kind, query: filter.query }),
-    [raw, filter.kind, filter.query],
+    () => filterInsights(Object.values(map), { kind: filter.kind, query: filter.query }),
+    [map, filter.kind, filter.query],
   );
 }
 
 export function usePromptContext(): PromptContext {
   const profile = useProfile();
-  const { date: today } = useClock();
-  const accounts = useLive((s) => s.accounts);
-  const people = useLive((s) => s.people);
-  const groups = useLive((s) => s.groups);
-  const categories = useLive((s) => s.categories);
-  const transactions = useLive((s) => s.transactions);
+  const tz = useTimeZone();
+  const accountsMap = useTable('accounts');
+  const peopleMap = useTable('people');
+  const groupsMap = useTable('groups');
+  const categoriesMap = useTable('categories');
+  const txnsMap = useTable('transactions');
 
   return useMemo(() => {
-    const period = periodOf(today, profile.month_start_day || 1);
+    const today = zonedNow(tz).date;
+    const period = periodOf(today, profile?.month_start_day || 1);
     const periodLabel = fmtMonthKey(period.month);
+
+    const accounts = Object.values(accountsMap).filter(alive);
+    const people = Object.values(peopleMap).filter(alive);
+    const groups = Object.values(groupsMap).filter(alive);
+    const categories = Object.values(categoriesMap).filter(alive);
+    const transactions = Object.values(txnsMap).filter(alive);
+
     const defaultAcc =
-      accounts.find((a) => a.id === profile.settings?.default_account_id && !a.archived) ??
+      accounts.find((a) => a.id === profile?.settings?.default_account_id && !a.archived) ??
       accounts.find((a) => !a.archived) ??
       null;
     const inboxCount = transactions.filter((t) => t.needs_review).length;
@@ -96,7 +106,7 @@ export function usePromptContext(): PromptContext {
     ).length;
 
     return {
-      currency: profile.base_currency || 'INR',
+      currency: profile?.base_currency || 'INR',
       periodLabel,
       accountName: defaultAcc?.name ?? null,
       groupName: groups.find((g) => !g.archived)?.name ?? null,
@@ -105,7 +115,7 @@ export function usePromptContext(): PromptContext {
       uncategorizedCount,
       categoryNames: categories.filter((c) => !c.archived).map((c) => c.name),
     };
-  }, [profile, today, accounts, people, groups, categories, transactions]);
+  }, [profile, tz, accountsMap, peopleMap, groupsMap, categoriesMap, txnsMap]);
 }
 
 export function createNote(input: {
@@ -116,44 +126,47 @@ export function createNote(input: {
   period_end?: LocalDate | null;
   pinned?: boolean;
 }): Insight {
-  return useStore.getState().put('insights', {
+  const row: Insight = {
+    ...rowBase(),
     kind: input.kind ?? 'note',
     title: input.title.trim(),
     content: input.content.trim(),
     period_start: input.period_start ?? null,
     period_end: input.period_end ?? null,
     pinned: input.pinned ?? false,
-  });
+  };
+  put('insights', row);
+  return row;
 }
 
 export function updateNote(
   id: string,
-  patch: Partial<Pick<Insight, 'title' | 'content' | 'kind' | 'pinned' | 'period_start' | 'period_end'>>,
+  changes: Partial<Pick<Insight, 'title' | 'content' | 'kind' | 'pinned' | 'period_start' | 'period_end'>>,
 ): void {
-  useStore.getState().patch('insights', id, patch);
+  patch('insights', id, changes);
 }
 
 export function togglePinNote(id: string): boolean {
-  const existing = useStore.getState().insights.find((i) => i.id === id && !i.deleted_at);
-  if (!existing) return false;
+  const existing = useDB.getState().rows.insights[id];
+  if (!alive(existing)) return false;
   const next = !existing.pinned;
-  useStore.getState().patch('insights', id, { pinned: next });
-  haptic('tick');
+  patch('insights', id, { pinned: next });
+  if (typeof window !== 'undefined') haptic('tick');
   toast(next ? 'Pinned to top' : 'Unpinned');
   return next;
 }
 
 export function deleteNoteWithUndo(id: string): void {
-  const existing = useStore.getState().insights.find((i) => i.id === id && !i.deleted_at);
-  if (!existing) return;
-  useStore.getState().remove('insights', id);
-  haptic('warning');
+  const existing = useDB.getState().rows.insights[id];
+  if (!alive(existing)) return;
+  remove('insights', id);
+  if (typeof window !== 'undefined') haptic('warning');
   toast('Note deleted', {
     action: {
       label: 'Undo',
       run: () => {
-        useStore.getState().restore('insights', id);
-        haptic('tick');
+        restore('insights', id);
+        if (typeof window !== 'undefined') haptic('tick');
       },
     },
   });

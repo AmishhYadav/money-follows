@@ -94,14 +94,10 @@ export function Launchers({
         return (
           <Row
             key={spec.id}
-            leading={
-              <span className="grid size-9 place-items-center rounded-[10px] bg-surface-2 text-ink">
-                {launcherGlyph(spec.id)}
-              </span>
-            }
+            icon={launcherGlyph(spec.id)}
             title={spec.title}
             subtitle={sub}
-            trailing={
+            accessory={
               <span className="flex items-center gap-1.5 text-footnote text-ink-3">
                 {spec.badge ? (
                   <span className="hidden rounded-full bg-surface-2 px-2 py-0.5 text-caption font-medium text-ink-2 sm:inline">

@@ -26,7 +26,7 @@ import {
   openClaude,
   revokeConnectors,
   savedConnectorUrl,
-  type ConnectorInfo,
+  type ConnectorRow,
 } from './data';
 import { Launchers } from './Launchers';
 import { NotesList } from './NotesList';
@@ -45,7 +45,7 @@ function StepBadge({ n, done }: { n: number; done?: boolean }) {
 }
 
 export function ClaudeScreen() {
-  const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
+  const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [freshUrl, setFreshUrl] = useState<string | null>(() => savedConnectorUrl());
@@ -87,7 +87,7 @@ export function ClaudeScreen() {
   const handleGenerate = async () => {
     setBusy(true);
     try {
-      const { url } = await createConnector();
+      const url = await createConnector();
       setFreshUrl(url);
       await load();
       await copyLink(url);
@@ -204,7 +204,7 @@ export function ClaudeScreen() {
               day: 'numeric',
               month: 'short',
             })} · ${formatRelativeUsed(active.last_used_at)}`}
-            trailing={
+            accessory={
               <Button
                 size="sm"
                 variant="gray"
@@ -264,7 +264,7 @@ export function ClaudeScreen() {
         <Row
           title="Open Claude connector settings"
           subtitle="claude.ai/settings/connectors"
-          trailing={<ArrowUpRight size={16} weight="bold" className="text-ink-3" aria-hidden />}
+          accessory={<ArrowUpRight size={16} weight="bold" className="text-ink-3" aria-hidden />}
           onClick={() => {
             haptic('tick');
             window.open(CLAUDE_CONNECTORS_URL, '_blank', 'noopener,noreferrer');
@@ -291,7 +291,7 @@ export function ClaudeScreen() {
           <Row
             key={item.label}
             title={`“${item.label}”`}
-            trailing={<ArrowUpRight size={16} weight="bold" className="text-ink-3" aria-hidden />}
+            accessory={<ArrowUpRight size={16} weight="bold" className="text-ink-3" aria-hidden />}
             onClick={() => {
               haptic('tick');
               openClaude(item.prompt);
@@ -333,16 +333,16 @@ export function ClaudeScreen() {
       {hasLink ? (
         <Section>
           <Row
-            leading={<ArrowClockwise size={18} className="text-ink-2" />}
+            icon={<ArrowClockwise size={18} className="text-ink-2" />}
             title="Replace link"
             subtitle="Invalidates the current link and creates a new one"
             onClick={() => setConfirmAction('replace')}
           />
           <Row
-            leading={<LinkBreak size={18} className="text-bad" />}
+            icon={<LinkBreak size={18} className="text-bad" />}
             title="Disconnect Claude"
             subtitle="Revokes your connector link immediately"
-            destructive
+            tone="destructive"
             onClick={() => setConfirmAction('revoke')}
           />
         </Section>
@@ -366,15 +366,15 @@ export function ClaudeScreen() {
             ? [
                 {
                   label: 'Create new link',
-                  destructive: true,
-                  onClick: () => void handleGenerate(),
+                  tone: 'destructive',
+                  onSelect: () => void handleGenerate(),
                 },
               ]
             : [
                 {
                   label: 'Disconnect Claude',
-                  destructive: true,
-                  onClick: () => void handleRevoke(),
+                  tone: 'destructive',
+                  onSelect: () => void handleRevoke(),
                 },
               ]
         }

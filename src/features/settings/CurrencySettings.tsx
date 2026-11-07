@@ -36,8 +36,7 @@ export function CurrencySettings() {
 
   const fx = useFxRate(sampleCurrency);
   const sampleMinor = parseAmount(sampleInput, sampleCurrency) ?? 0;
-  const convertedMinor =
-    fx.rate && sampleMinor > 0 ? convertCurrencyMinor(sampleMinor, sampleCurrency, base, fx.rate) : 0;
+  const convertedMinor = fx.rate ? convertCurrencyMinor(sampleMinor, sampleCurrency, base, fx.rate) : null;
 
   const onSelectCurrency = (code: Currency) => {
     haptic('tick');
@@ -195,22 +194,29 @@ export function CurrencySettings() {
             <span className="text-footnote text-ink-2">
               1 {sampleCurrency} = {fx.rate ?? '—'} {base}
             </span>
-            <Amount value={convertedMinor} currency={base} size="title" />
+            {convertedMinor === null ? <span className="text-subhead text-ink-3">—</span> : <Amount value={convertedMinor} currency={base} size="title" />}
           </div>
+          {fx.loading ? (
+            <p role="status" className="text-footnote text-ink-2">Refreshing exchange rates…</p>
+          ) : fx.refreshError ? (
+            <p role="status" className="text-footnote text-warn">{fx.refreshError}</p>
+          ) : !fx.rate ? (
+            <p role="alert" className="text-footnote text-warn">No exchange rate is available for {sampleCurrency} to {base}. Try Refresh FX.</p>
+          ) : null}
         </div>
       </Section>
 
       <Section title={`Reference rates (in ${base})`}>
         {COMMON_CURRENCIES.filter((c) => c.code !== base).map((c) => {
           const hit = lookupFxRate(cachedRows, c.code, base);
-          const rate = hit?.rate ?? lookupFallbackRate(c.code, base) ?? 1;
-          const oneUnitMinor = convertCurrencyMinor(100, c.code, base, rate);
+          const rate = hit?.rate ?? lookupFallbackRate(c.code, base);
+          const oneUnitMinor = rate === null ? null : convertCurrencyMinor(100, c.code, base, rate);
           return (
             <Row
               key={c.code}
               title={`${c.code} · ${c.name}`}
-              subtitle={hit?.day ? `Updated ${hit.day}` : 'Reference rate'}
-              accessory={<Amount value={oneUnitMinor} currency={base} />}
+              subtitle={hit?.day ? `Updated ${hit.day}` : rate === null ? 'Rate unavailable' : 'Reference rate'}
+              accessory={oneUnitMinor === null ? <span className="text-footnote text-ink-3">—</span> : <Amount value={oneUnitMinor} currency={base} />}
               onClick={() => {
                 haptic('tick');
                 setSampleCurrency(c.code);

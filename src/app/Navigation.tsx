@@ -5,6 +5,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSPrope
 import { Link, useLocation, useNavigate } from 'react-router';
 import { ChartDonut, GearSix, House, ListBullets, Plus, Target, UsersThree, Wallet, type Icon } from '@phosphor-icons/react';
 import { useDB } from '@/data/store';
+import { flush, pull } from '@/data/sync';
 import { useAccounts, useLedger } from '@/data/hooks';
 import { haptic } from '@/lib/haptics';
 import { prefersReducedMotion } from '@/lib/platform';
@@ -102,6 +103,8 @@ const BAR_VARS = { '--tab-w': `${TAB_W}px`, '--tab-gap': `${TAB_GAP}px`, '--tab-
  */
 export function TabBar() {
   const inbox = useInboxCount();
+  const syncStatus = useDB((s) => s.status);
+  const pending = useDB((s) => s.outbox.length);
   const { current, hrefs, choose } = useSections(false);
   const { barRef, lensRef, fxRef, handlers, preview } = useTabLens({
     count: TABS.length,
@@ -111,8 +114,38 @@ export function TabBar() {
       choose(i);
     },
   });
+  const showSyncStatus = syncStatus === 'offline' || syncStatus === 'error' || pending > 0;
+  const syncMessage =
+    syncStatus === 'offline'
+      ? `Offline${pending ? ` · ${pending} change${pending === 1 ? '' : 's'} waiting` : ''}`
+      : syncStatus === 'error'
+        ? `Sync will retry${pending ? ` · ${pending} change${pending === 1 ? '' : 's'} waiting` : ''}`
+        : `Saving ${pending} change${pending === 1 ? '' : 's'}…`;
+
+  const retrySync = () => {
+    haptic('tick');
+    void (async () => {
+      try {
+        await flush();
+        await pull();
+      } catch {
+        // The sync status stays visible and the engine's automatic retry remains active.
+      }
+    })();
+  };
+
   return (
     <div className="fixed inset-x-0 z-30 flex items-center justify-center gap-2.5 px-3 bottom-[max(calc(var(--sab)-12px),12px)] pointer-events-none">
+      {showSyncStatus ? (
+        <button
+          type="button"
+          aria-label={`Sync status: ${syncMessage}. Tap to try again.`}
+          onClick={retrySync}
+          className="pointer-events-auto absolute bottom-[calc(100%+8px)] left-1/2 min-h-8 -translate-x-1/2 rounded-full bg-surface px-3.5 py-1 text-caption font-medium text-ink-2 shadow-[0_1px_5px_rgba(20,20,24,0.12)]"
+        >
+          <span aria-live="polite">{syncMessage}</span>
+        </button>
+      ) : null}
       <div className="tab-dock pointer-events-auto relative" style={BAR_VARS}>
         {/* The pane of glass is a sibling of the nav, not its ancestor: an element with a view-transition-name (vt-chrome) is a
             backdrop root, which would leave the backdrop-filter nothing to blur. */}
