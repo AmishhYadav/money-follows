@@ -626,6 +626,8 @@ export async function syncFxRates(
     .from('fx_rates')
     .select('day')
     .eq('day', today)
+    .eq('base', 'INR')
+    .eq('quote', 'INR')
     .limit(1);
   if (checkErr) throw checkErr;
   if ((existing ?? []).length > 0) {
@@ -635,22 +637,31 @@ export async function syncFxRates(
   const res = await fetchFn(FRANKFURTER_URL, { headers: { Accept: 'application/json' } });
   if (!res.ok) throw new Error(`frankfurter ${res.status}`);
   const payload = (await res.json()) as { base?: string; date?: string; rates?: Record<string, number> };
+  const providerDay = payload.date;
+  if (!providerDay || !/^\d{4}-\d{2}-\d{2}$/.test(providerDay) || providerDay > today) {
+    throw new Error('frankfurter returned an invalid rate date');
+  }
   const rates = payload.rates ?? {};
   const rows: Array<{ day: string; base: string; quote: string; rate: number }> = [];
-  const days = payload.date && payload.date !== today ? [today, payload.date] : [today];
 
-  for (const day of days) {
-    for (const [currency, perInr] of Object.entries(rates)) {
-      if (typeof perInr !== 'number' || !Number.isFinite(perInr) || perInr <= 0 || currency === 'INR') continue;
-      const inrPerUnit = Number((1 / perInr).toFixed(10));
-      const unitPerInr = Number(perInr.toFixed(10));
-      if (inrPerUnit > 0) rows.push({ day, base: currency, quote: 'INR', rate: inrPerUnit });
-      if (unitPerInr > 0) rows.push({ day, base: 'INR', quote: currency, rate: unitPerInr });
-    }
+  for (const [currency, perInr] of Object.entries(rates)) {
+    if (typeof perInr !== 'number' || !Number.isFinite(perInr) || perInr <= 0 || currency === 'INR') continue;
+    const inrPerUnit = Number((1 / perInr).toFixed(10));
+    const unitPerInr = Number(perInr.toFixed(10));
+    if (inrPerUnit > 0) rows.push({ day: providerDay, base: currency, quote: 'INR', rate: inrPerUnit });
+    if (unitPerInr > 0) rows.push({ day: providerDay, base: 'INR', quote: currency, rate: unitPerInr });
   }
 
-  if (rows.length) {
-    const { error: upsertErr } = await admin.from('fx_rates').upsert(rows, { onConflict: 'day,base,quote' });
+  // INR → INR is an exact identity rate. Store it for the current UTC day as a sync marker so a
+  // prior provider date is never mislabeled as today's market rate, and the per-minute tick only
+  // fetches once that day.
+  if (providerDay < today) {
+    const { error: deleteErr } = await admin.from('fx_rates').delete().eq('day', today);
+    if (deleteErr) throw deleteErr;
+  }
+  const storedRows = [...rows, { day: today, base: 'INR', quote: 'INR', rate: 1 }];
+  if (storedRows.length) {
+    const { error: upsertErr } = await admin.from('fx_rates').upsert(storedRows, { onConflict: 'day,base,quote' });
     if (upsertErr) throw upsertErr;
   }
   return { day: today, count: rows.length };

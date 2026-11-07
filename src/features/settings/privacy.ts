@@ -23,11 +23,11 @@ export function privateExpressionText(expression: string, hasExpression: boolean
 }
 
 export function quickAddSpokenAmount(
-  amount: number,
+  amount: number | null,
   currency: Currency | string,
   hidden: boolean,
   hasExpression: boolean,
 ): string {
-  if (amount) return spokenAmountText(amount, currency, hidden);
+  if (amount !== null && amount !== 0) return spokenAmountText(amount, currency, hidden);
   return hidden && hasExpression ? 'Amount hidden' : 'Amount, empty';
 }

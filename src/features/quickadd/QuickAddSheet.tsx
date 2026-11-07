@@ -285,6 +285,8 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
     }
     const cat = categoryId ? catMap.get(categoryId) : undefined;
     const amountLabel = privateMoneyText(amount, currency, fmt.format, hideAmounts);
+    const sign = kind === 'income' ? '+' : kind === 'expense' ? '−' : '';
+    const label = `${sign}${amountLabel}${cat ? ` · ${cat.name}` : ''}`;
     if (editing) {
       closeQuickAdd();
       markFresh(txn.id);

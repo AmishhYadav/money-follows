@@ -187,7 +187,7 @@ class FakeDb {
   from(table: string) {
     const db = this;
     const filters: Array<(r: Row) => boolean> = [];
-    let op: 'select' | 'upsert' = 'select';
+    let op: 'select' | 'upsert' | 'delete' = 'select';
     let payload: Row[] = [];
     let limitCount: number | null = null;
 
@@ -196,6 +196,11 @@ class FakeDb {
       if (op === 'upsert') {
         for (const r of payload) list.push({ ...r });
         return { data: payload, error: null };
+      }
+      if (op === 'delete') {
+        const deleted = list.filter((r) => filters.every((f) => f(r)));
+        db.tables[table] = list.filter((r) => !filters.every((f) => f(r)));
+        return { data: deleted.map((r) => ({ ...r })), error: null };
       }
       let out = list.filter((r) => filters.every((f) => f(r)));
       if (limitCount !== null) out = out.slice(0, limitCount);
@@ -207,6 +212,10 @@ class FakeDb {
       upsert: (rows: Row | Row[]) => {
         op = 'upsert';
         payload = Array.isArray(rows) ? rows : [rows];
+        return builder;
+      },
+      delete: () => {
+        op = 'delete';
         return builder;
       },
       eq: (col: string, val: unknown) => {
@@ -403,10 +412,33 @@ describe('tick Wave I notification kinds & syncFxRates', () => {
     const nowMs = Date.parse('2026-11-07T01:00:00Z');
     const first = await syncFxRates(db, nowMs, fakeFetch);
     expect(first).toEqual({ day: '2026-11-07', count: 4 });
-    expect(db.tables.fx_rates).toHaveLength(4);
+    expect(db.tables.fx_rates).toHaveLength(5);
+    expect(db.tables.fx_rates).toContainEqual({ day: '2026-11-07', base: 'INR', quote: 'INR', rate: 1 });
 
     const second = await syncFxRates(db, nowMs + 60_000, fakeFetch);
     expect(second).toEqual({ day: '2026-11-07', count: 0, skipped: true });
     expect(calls).toBe(1);
+  });
+
+  it('stores stale provider rates only on their provider date and marks the current day without carrying them forward', async () => {
+    const db = new FakeDb();
+    db.tables.fx_rates = [
+      { day: '2026-11-07', base: 'INR', quote: 'USD', rate: 0.012 },
+      { day: '2026-11-07', base: 'USD', quote: 'INR', rate: 83.3333333333 },
+    ];
+    const fakeFetch = (async () => new Response(
+      JSON.stringify({ base: 'INR', date: '2026-11-06', rates: { USD: 0.0119, EUR: 0.011 } }),
+      { status: 200 },
+    )) as unknown as typeof fetch;
+
+    const result = await syncFxRates(db, Date.parse('2026-11-07T01:00:00Z'), fakeFetch);
+    expect(result).toEqual({ day: '2026-11-07', count: 4 });
+    expect(db.tables.fx_rates.filter((r) => r.day === '2026-11-07')).toEqual([
+      { day: '2026-11-07', base: 'INR', quote: 'INR', rate: 1 },
+    ]);
+    expect(db.tables.fx_rates.filter((r) => r.day === '2026-11-06')).toHaveLength(4);
+
+    const second = await syncFxRates(db, Date.parse('2026-11-07T01:01:00Z'), fakeFetch);
+    expect(second).toEqual({ day: '2026-11-07', count: 0, skipped: true });
   });
 });
