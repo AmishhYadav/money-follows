@@ -90,8 +90,7 @@ function ToastRow({ row, layer, onGone }: { row: Row; layer: boolean; onGone: (i
           if (leaving && e.target === e.currentTarget && e.animationName === 'm-toast-out') onGone(t.id);
         }}
         className={[
-          'pointer-events-auto flex min-h-12 max-w-[440px] items-center gap-2.5 rounded-full bg-toast py-1.5 text-on-toast',
-          'shadow-[0_0_0_0.5px_oklch(1_0_0/0.06),0_14px_36px_-14px_oklch(0.1_0.01_50/0.55)]',
+          'glass-toast glass-rim pointer-events-auto flex min-h-12 max-w-[440px] items-center gap-2.5 rounded-full py-1.5 text-on-toast',
           t.action ? 'pr-1.5' : 'pr-5',
           t.tone === 'info' && !t.icon ? 'pl-5' : 'pl-3',
           leaving ? 'm-toast-out' : enter ? 'm-toast-in' : '',

@@ -1,5 +1,5 @@
 // Renders the Money Follows mark (src/app/Brand.tsx) into the app icons in public/icons.
-// An indigo tile with a soft top-left sheen; a white coin with a trail of smaller coins rising
+// A mint tile with a soft top-left sheen; a white coin with a trail of smaller coins rising
 // behind it along an arc (the path the record flight draws).
 // Run with `npm run icons` after changing the mark.
 
@@ -12,9 +12,9 @@ const OUT = fileURLToPath(new URL('../public/icons/', import.meta.url));
 const defs = `
   <defs>
     <linearGradient id="bg" x1="8" y1="2" x2="56" y2="62" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#7d7bf2"/>
-      <stop offset="0.55" stop-color="#5856d6"/>
-      <stop offset="1" stop-color="#3f3db8"/>
+      <stop offset="0" stop-color="#3fd1c3"/>
+      <stop offset="0.55" stop-color="#0f8f88"/>
+      <stop offset="1" stop-color="#0a6661"/>
     </linearGradient>
     <radialGradient id="sheen" cx="0.3" cy="0.02" r="0.85">
       <stop offset="0" stop-color="#fff" stop-opacity="0.38"/>
@@ -29,7 +29,7 @@ const coins = `
     <circle cx="31" cy="32.5" r="4.6" opacity="0.88"/>
     <circle cx="44" cy="22.5" r="10"/>
   </g>
-  <circle cx="44" cy="22.5" r="6.2" fill="none" stroke="#5856d6" stroke-opacity="0.35" stroke-width="1.6"/>`;
+  <circle cx="44" cy="22.5" r="6.2" fill="none" stroke="#0f8f88" stroke-opacity="0.35" stroke-width="1.6"/>`;
 
 /** `rx` 0 gives a full-bleed square for platforms that apply their own mask (iOS, maskable). */
 const mark = (rx) =>

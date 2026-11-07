@@ -4,7 +4,7 @@ The look since 2026-11-03: **iOS 26 liquid glass on the floating chrome, solid c
 
 Source files: tokens and utilities in `src/styles/index.css`; glass in `src/styles/glass.css`; motion in `src/styles/motion.css`. Pieces: `src/ui/` (`Amount`, `CategoryIcon`, `Card`, `Progress`, `icons`, the copied Chalk kit `Sheet`, `Screen`, `List`, `Controls`, `Toast`, `SwipeRow`, `Lens`, `Motion`, `Button`) and `src/ui/fx/` (`flyTo`, `Bloom`, `LiquidFill`, `RollingAmount`). Libraries: `src/lib/{haptics,prefs,device,theme,nav,platform}.ts`.
 
-The brand tint is **mint**, chosen by the owner at the design hold point (2026-11-04); `indigo`, `blue` and `ink` stay as options in Settings. Until the next session applies it, the code default is still indigo (see HANDOFF.md). Code against `--tint*` tokens, never a hue.
+The brand tint is **mint**, chosen by the owner at the design hold point (2026-11-04); `indigo`, `blue` and `ink` stay as options in Settings. Code against `--tint*` tokens, never a hue.
 
 ## Principles
 
@@ -60,9 +60,9 @@ All colours resolve per scheme with `light-dark()`; `color-scheme` follows the s
 
 | `data-tint` | `--tint` L / D | `--tint-fill` L / D | `--tint-soft` L / D | `--on-tint` |
 |---|---|---|---|---|
-| `indigo` (default) | `#4f4bd0` / `#8d8aff` | `#5856d6` / `#5e5ce6` | `#ebeafc` / `#232147` | `#ffffff` |
+| `indigo` | `#4f4bd0` / `#8d8aff` | `#5856d6` / `#5e5ce6` | `#ebeafc` / `#232147` | `#ffffff` |
 | `blue` | `#0062d1` / `#4da3ff` | `#0a6be0` / `#0a6be0` | `#e3effd` / `#0b2746` | `#ffffff` |
-| `mint` | `#0b7570` / `#4fd8cc` | `#0b7a75` / `#0b7a75` | `#dff3f1` / `#0b302d` | `#ffffff` |
+| `mint` (default) | `#0b7570` / `#4fd8cc` | `#0b7a75` / `#0b7a75` | `#dff3f1` / `#0b302d` | `#ffffff` |
 | `ink` | `#0b0b0f` / `#ffffff` | `#0b0b0f` / `#ffffff` | `#ececf1` / `#2c2c2e` | `#ffffff` / `#0b0b0f` |
 
 Never write `text-white` on `bg-tint-fill`; use `text-on-tint`. White on every `tint-fill` is at least 5:1 in both schemes (indigo 5.65 / 5.06, blue 5.0, mint 5.2); keep it that way when adding a tint.

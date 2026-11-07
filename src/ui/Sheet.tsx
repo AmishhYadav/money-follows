@@ -129,6 +129,19 @@ export function Sheet({ open, onClose, title, leading, trailing, size = 'auto', 
   if (open) held.current = live;
   const view = held.current;
 
+  // The header floats over the content: clear at rest, real glass once content scrolls under it.
+  const head = useRef<HTMLDivElement>(null);
+  const [headH, setHeadH] = useState(0);
+  const [scrolled, setScrolled] = useState(false);
+  useLayoutEffect(() => {
+    const el = head.current;
+    if (!el) return;
+    setHeadH(el.offsetHeight);
+    const ro = new ResizeObserver(() => setHeadH(el.offsetHeight));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [mounted]);
+
   const acquire = () => {
     if (!locked.current) {
       locked.current = true;
@@ -435,9 +448,12 @@ export function Sheet({ open, onClose, title, leading, trailing, size = 'auto', 
         className={`${panelClass} flex flex-col overflow-hidden bg-elevated shadow-[0_0_0_0.5px_var(--color-edge),0_30px_80px_-24px_oklch(0.12_0.01_50/0.5)] outline-none`}
       >
         <div
-          className="shrink-0 touch-none select-none"
+          ref={head}
+          data-scrolled={scrolled ? '' : undefined}
+          className="absolute inset-x-0 top-0 z-10 isolate touch-none select-none"
           onPointerDown={gripDown}
         >
+          <div className="sheet-head-glass" aria-hidden />
           {!desktop ? (
             <div className="flex justify-center pt-2 pb-1" aria-hidden>
               <div className="h-[5px] w-9 rounded-full bg-ink-3/30" />
@@ -454,7 +470,11 @@ export function Sheet({ open, onClose, title, leading, trailing, size = 'auto', 
           ) : null}
         </div>
         {/* A floating sheet already sits above the home indicator; only a full-height one needs its inset. */}
-        <div className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${desktop ? '' : large ? 'pb-[max(16px,var(--sab))]' : 'pb-4'}`}>
+        <div
+          style={{ paddingTop: headH, scrollPaddingTop: headH }}
+          onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 1)}
+          className={`min-h-0 flex-1 overflow-y-auto overscroll-contain ${desktop ? '' : large ? 'pb-[max(16px,var(--sab))]' : 'pb-4'}`}
+        >
           {view.children}
         </div>
       </div>

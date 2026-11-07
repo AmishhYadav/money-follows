@@ -10,9 +10,9 @@ export function BrandMark({ size = 28, className = '' }: { size?: number; classN
     <svg width={size} height={size} viewBox="0 0 64 64" className={className} aria-hidden>
       <defs>
         <linearGradient id={`${id}-bg`} x1="8" y1="2" x2="56" y2="62" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#7d7bf2" />
-          <stop offset="0.55" stopColor="#5856d6" />
-          <stop offset="1" stopColor="#3f3db8" />
+          <stop offset="0" stopColor="#3fd1c3" />
+          <stop offset="0.55" stopColor="#0f8f88" />
+          <stop offset="1" stopColor="#0a6661" />
         </linearGradient>
         <radialGradient id={`${id}-sheen`} cx="0.3" cy="0.02" r="0.85">
           <stop offset="0" stopColor="#fff" stopOpacity="0.38" />
@@ -27,7 +27,7 @@ export function BrandMark({ size = 28, className = '' }: { size?: number; classN
         <circle cx="31" cy="32.5" r="4.6" opacity="0.88" />
         <circle cx="44" cy="22.5" r="10" />
       </g>
-      <circle cx="44" cy="22.5" r="6.2" fill="none" stroke="#5856d6" strokeOpacity="0.35" strokeWidth="1.6" />
+      <circle cx="44" cy="22.5" r="6.2" fill="none" stroke="#0f8f88" strokeOpacity="0.35" strokeWidth="1.6" />
     </svg>
   );
 }

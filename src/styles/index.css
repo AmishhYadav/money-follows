@@ -62,7 +62,7 @@
   --color-thumb: light-dark(#ffffff, #636366);
   --color-edge: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.07));
 
-  /* Brand tint (interactive states, links, selected controls). Default indigo; see [data-tint]. */
+  /* Brand tint (interactive states, links, selected controls). Default mint; see [data-tint]. */
   --color-tint: var(--tint);
   --color-tint-fill: var(--tint-fill);
   --color-tint-soft: var(--tint-soft);
@@ -133,7 +133,6 @@
    Picked at the design hold point; the others stay for Settings → Appearance.
    --tint: text/icons (≥ 4.5:1 on canvas and card) · --tint-fill: filled buttons, white labels
    ≥ 5:1 in both schemes · --tint-soft: selected backgrounds · --on-tint: text on --tint-fill. */
-:root,
 :root[data-tint='indigo'] {
   --tint: light-dark(#4f4bd0, #8d8aff);
   --tint-fill: light-dark(#5856d6, #5e5ce6);
@@ -146,6 +145,7 @@
   --tint-soft: light-dark(#e3effd, #0b2746);
   --on-tint: #ffffff;
 }
+:root,
 :root[data-tint='mint'] {
   --tint: light-dark(#0b7570, #4fd8cc);
   --tint-fill: light-dark(#0b7a75, #0b7a75);

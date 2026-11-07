@@ -4,7 +4,7 @@
 
 import { create } from 'zustand';
 
-export const TINTS = ['indigo', 'blue', 'mint', 'ink'] as const;
+export const TINTS = ['mint', 'indigo', 'blue', 'ink'] as const;
 export type Tint = (typeof TINTS)[number];
 
 export const TINT_LABEL: Record<Tint, string> = { indigo: 'Indigo', blue: 'Blue', mint: 'Mint', ink: 'Ink' };
@@ -17,7 +17,7 @@ export interface Prefs {
 }
 
 const KEY = 'mf:prefs';
-const DEFAULTS: Prefs = { tint: 'indigo', hideAmounts: false, haptics: true };
+const DEFAULTS: Prefs = { tint: 'mint', hideAmounts: false, haptics: true };
 
 function load(): Prefs {
   try {
