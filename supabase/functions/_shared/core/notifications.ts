@@ -119,10 +119,10 @@ export interface NoticeOptions {
   /** Formats an amount for the message (the caller decides masking). */
   money: (minor: Minor, currency: Currency) => string;
   /** Profile notification switches (profile.settings.notify); missing = on. */
-  enabled?: Partial<Record<NotifyKind, boolean>>;
+  enabled?: Partial<Record<NotifyKind | 'goals', boolean>>;
 }
 
-const on = (o: NoticeOptions, kind: NotifyKind) => o.enabled?.[kind] !== false;
+const on = (o: NoticeOptions, kind: NotifyKind | 'goals') => o.enabled?.[kind] !== false;
 const timeOk = (now: ZonedNow, o: NoticeOptions) =>
   !inQuietHours(now.minutes, o.quietHours) && now.minutes >= (o.remindAt ?? DEFAULT_REMIND_AT);
 const when = (date: LocalDate, today: LocalDate) => fmtCountdown(date, today);
@@ -187,8 +187,7 @@ export function billNotices(recurrings: Iterable<Recurring>, now: ZonedNow, o: N
 /** One reminder `GOAL_REMIND_DAYS` before a dated goal's target date, while it isn't reached. */
 export function goalNotices(progress: Iterable<GoalProgress>, now: ZonedNow, o: NoticeOptions): Notice[] {
   const out: Notice[] = [];
-  // NotifyKind has no 'goals' switch yet (wave I); honour one if the profile has it.
-  if (!timeOk(now, o) || (o.enabled as Record<string, boolean | undefined> | undefined)?.goals === false) return out;
+  if (!timeOk(now, o) || !on(o, 'goals')) return out;
   for (const p of progress) {
     const g: Goal = p.goal;
     if (g.deleted_at || g.archived || !g.target_date || p.reached || p.left <= 0) continue;

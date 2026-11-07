@@ -5,12 +5,11 @@ import {
   pinsForChange,
 } from '../supabase/functions/_shared/core/budget.ts';
 import { localDateOf, periodOf } from '../supabase/functions/_shared/core/dates.ts';
-import { goalPlan, goalProgress } from '../supabase/functions/_shared/core/goals.ts';
+import { goalProgress } from '../supabase/functions/_shared/core/goals.ts';
 import {
   accountBalances,
   incomeOf,
   linesByTxn,
-  spendParts,
 } from '../supabase/functions/_shared/core/ledger.ts';
 import { netWorth, ratesFromTransactions } from '../supabase/functions/_shared/core/networth.ts';
 import { owedTotals, personBalances } from '../supabase/functions/_shared/core/people.ts';
@@ -373,7 +372,7 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       system_key: 'food',
       icon: 'ForkKnife',
       color: 'orange',
-      budget_type: 'variable',
+      budget_type: 'flexible',
       position: 1,
       archived: false,
       created_at: '2026-01-01T00:00:00.000Z',
@@ -389,7 +388,7 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       system_key: 'dining',
       icon: 'Hamburger',
       color: 'orange',
-      budget_type: 'variable',
+      budget_type: 'flexible',
       position: 2,
       archived: false,
       created_at: '2026-01-01T00:00:00.000Z',
@@ -405,7 +404,7 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       system_key: 'groceries',
       icon: 'ShoppingCart',
       color: 'green',
-      budget_type: 'variable',
+      budget_type: 'flexible',
       position: 3,
       archived: false,
       created_at: '2026-01-01T00:00:00.000Z',
@@ -441,12 +440,14 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       opening_balance: 10_000_000, // ₹1,00,000.00
       opening_date: '2026-01-01',
       credit_limit: null,
-      billing_day: null,
+      statement_day: null,
       due_day: null,
+      institution: null,
+      last4: null,
       icon: 'Bank',
       color: 'blue',
+      default_mode_id: MODE_UPI_ID,
       include_in_net_worth: true,
-      is_default: true,
       archived: false,
       position: 1,
       note: null,
@@ -463,12 +464,14 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       opening_balance: 0,
       opening_date: '2026-01-01',
       credit_limit: 20_000_000,
-      billing_day: 15,
+      statement_day: 15,
       due_day: 5,
+      institution: null,
+      last4: null,
       icon: 'CreditCard',
       color: 'purple',
+      default_mode_id: null,
       include_in_net_worth: true,
-      is_default: false,
       archived: false,
       position: 2,
       note: null,
@@ -486,7 +489,6 @@ async function seedFakeDb(): Promise<FakePostgrest> {
       key: 'upi',
       name: 'UPI',
       icon: 'Lightning',
-      default_account_id: ACC_HDFC_ID,
       position: 1,
       archived: false,
       created_at: '2026-01-01T00:00:00.000Z',
@@ -901,6 +903,13 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       );
       expect(badFormat.status).toBe(401);
 
+      const malformedEscape = await callRpc(
+        db,
+        { jsonrpc: '2.0', id: 1, method: 'ping' },
+        { key: '%ZZ' },
+      );
+      expect(malformedEscape.status).toBe(401);
+
       const unknownConnector = await callRpc(
         db,
         { jsonrpc: '2.0', id: 1, method: 'ping' },
@@ -1104,7 +1113,7 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       });
       const expectedCat = spendingByCategory(books, p.start, p.end);
       expect(byCat.data.total).toBe(expectedCat.total);
-      expect(byCat.data.sentence).toBe(expectedCat.sentence);
+      expect(byCat.data.summary).toBe(expectedCat.summary);
 
       const cmp = await callTool(db, 'get_report', {
         kind: 'compare_periods',
@@ -1112,7 +1121,7 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
         date_to: p.end,
       });
       const expectedCmp = comparePeriods(books, p, p.end, 1);
-      expect(cmp.data.thisTotal).toBe(expectedCmp.thisTotal);
+      expect(cmp.data.current).toBe(expectedCmp.current);
 
       const cf = await callTool(db, 'get_report', {
         kind: 'cash_flow',
@@ -1121,20 +1130,20 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       });
       const expectedCf = cashFlow(books, p.start, p.end);
       expect(cf.data.income).toBe(expectedCf.income);
-      expect(cf.data.expense).toBe(expectedCf.expense);
+      expect(cf.data.spent).toBe(expectedCf.spent);
       expect(cf.data.net).toBe(expectedCf.net);
 
       const subs = await callTool(db, 'get_report', { kind: 'subscriptions' });
       const expectedSubs = subscriptionsPerYear(userRecs, books.say);
-      expect(subs.data.monthlyTotal).toBe(expectedSubs.monthlyTotal);
-      expect(subs.data.yearlyTotal).toBe(expectedSubs.yearlyTotal);
+      expect(subs.data.perMonth).toBe(expectedSubs.perMonth);
+      expect(subs.data.perYear).toBe(expectedSubs.perYear);
 
       const grp = await callTool(db, 'get_report', {
         kind: 'group',
         group: 'Goa Trip',
       });
       const expectedGrp = groupReport(books, GROUP_GOA_ID, 'Goa Trip');
-      expect(grp.data.total).toBe(expectedGrp.total);
+      expect(grp.data.mine).toBe(expectedGrp.mine);
 
       const rec = await callTool(db, 'get_report', {
         kind: 'recap',

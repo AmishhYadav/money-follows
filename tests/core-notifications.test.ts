@@ -134,6 +134,12 @@ describe('goalNotices', () => {
     expect(goalNotices(goalProgress([g({})], []).values(), at('2026-11-06'), opts)).toEqual([]);
     expect(goalNotices(goalProgress([g({ starting_amount: 1_000_000 })], []).values(), at('2026-11-07'), opts)).toEqual([]);
     expect(goalNotices(goalProgress([g({ target_date: null })], []).values(), at('2026-11-07'), opts)).toEqual([]);
+    expect(
+      goalNotices(goalProgress([g({})], []).values(), at('2026-11-07'), {
+        ...opts,
+        enabled: { goals: false },
+      }),
+    ).toEqual([]);
   });
 });
 

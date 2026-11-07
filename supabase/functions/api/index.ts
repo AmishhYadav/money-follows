@@ -12,6 +12,8 @@ import { handleAccount } from './account.ts';
 import { handlePush } from './push.ts';
 import { handleShare } from './share.ts';
 import { handleTick } from './tick.ts';
+import { handleMcp } from './mcp.ts';
+import { handleCapture } from './capture.ts';
 
 type Handler = (req: Request) => Promise<Response>;
 
@@ -20,10 +22,9 @@ const routes: Record<string, Handler> = {
   push: handlePush,
   share: handleShare,
   tick: handleTick,
+  mcp: handleMcp,
+  capture: handleCapture,
 };
-
-// Reserved so the paths are stable before their waves land. Move each into `routes` when built.
-const later = new Set(['mcp', 'capture']);
 
 Deno.serve((req) => {
   if (req.method === 'OPTIONS') return Promise.resolve(new Response(null, { status: 204, headers: corsHeaders }));
@@ -34,6 +35,5 @@ Deno.serve((req) => {
   const route = segments[segments.lastIndexOf('api') + 1] ?? '';
 
   if (Object.hasOwn(routes, route)) return routes[route](req);
-  if (later.has(route)) return Promise.resolve(json({ error: 'Not available yet' }, { status: 404 }));
   return Promise.resolve(json({ service: 'money-follows', routes: Object.keys(routes) }, { status: 404 }));
 });

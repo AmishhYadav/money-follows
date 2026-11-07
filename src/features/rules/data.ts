@@ -1,18 +1,9 @@
-// Store mutations, human-readable summaries, and undoable batch application for categorisation rules.
+// Store mutations, human-readable summaries, and batch rule application.
 
-import { store, newId } from '@/data/store';
+import { useDB, put, putAll, patch, remove, restore, rowBase, type TableRow } from '@/data/store';
 import { previewRuleBatch, sortRules, type RuleBatchChange } from '@core/rules';
 import { formatMoney } from '@core/money';
-import type {
-  Account,
-  Category,
-  PaymentMode,
-  Rule,
-  RuleActions,
-  RuleCondition,
-  Transaction,
-  UUID,
-} from '@core/types';
+import type { Account, Category, PaymentMode, Rule, RuleActions, RuleCondition, Transaction, UUID } from '@core/types';
 
 export interface RuleDraft {
   id?: UUID;
@@ -24,18 +15,14 @@ export interface RuleDraft {
   enabled?: boolean;
 }
 
-export function saveRule(draft: RuleDraft): Rule {
-  const s = store.getState();
-  const existing = draft.id ? s.rules.find((r) => r.id === draft.id) : undefined;
-  const now = new Date().toISOString();
-  const maxPriority = s.rules
-    .filter((r) => !r.deleted_at)
-    .reduce((max, r) => Math.max(max, r.priority ?? 0), 0);
+const liveRules = () => Object.values(useDB.getState().rows.rules).filter((rule) => !rule.deleted_at);
 
-  const next: Rule = {
-    id: existing?.id ?? draft.id ?? newId(),
-    user_id:
-      existing?.user_id ?? s.profile?.id ?? ('00000000-0000-0000-0000-000000000000' as UUID),
+export function saveRule(draft: RuleDraft): Rule {
+  const state = useDB.getState();
+  const existing = draft.id ? state.rows.rules[draft.id] : undefined;
+  const now = new Date().toISOString();
+  const maxPriority = liveRules().reduce((max, rule) => Math.max(max, rule.priority), 0);
+  const common = {
     name: draft.name.trim().slice(0, 60) || 'Untitled rule',
     match: draft.match,
     conditions: draft.conditions,
@@ -43,233 +30,101 @@ export function saveRule(draft: RuleDraft): Rule {
     priority: draft.priority ?? existing?.priority ?? maxPriority + 10,
     enabled: draft.enabled ?? existing?.enabled ?? true,
     applied_count: existing?.applied_count ?? 0,
-    created_at: existing?.created_at ?? now,
     updated_at: now,
-    deleted_at: null,
   };
-
-  const snapshot = existing ? { ...existing } : null;
-  store.upsert('rules', next, {
-    label: existing ? `Updated rule "${next.name}"` : `Created rule "${next.name}"`,
-    undo: () => {
-      if (snapshot) store.upsert('rules', snapshot);
-      else store.softDelete('rules', next.id);
-    },
-  });
-
+  if (existing) {
+    patch('rules', existing.id, common);
+    return { ...existing, ...common };
+  }
+  const next: Rule = { ...rowBase(), ...common, created_at: now };
+  put('rules', next);
   return next;
 }
 
 export function toggleRuleEnabled(id: UUID, enabled?: boolean): void {
-  const existing = store.getState().rules.find((r) => r.id === id);
-  if (!existing) return;
-  const nextEnabled = enabled ?? !existing.enabled;
-  const prev = { ...existing };
-  store.upsert(
-    'rules',
-    {
-      ...existing,
-      enabled: nextEnabled,
-      updated_at: new Date().toISOString(),
-    },
-    {
-      label: `${nextEnabled ? 'Enabled' : 'Paused'} rule "${existing.name}"`,
-      undo: () => store.upsert('rules', prev),
-    },
-  );
+  const existing = useDB.getState().rows.rules[id];
+  if (!existing || existing.deleted_at) return;
+  patch('rules', id, { enabled: enabled ?? !existing.enabled });
 }
 
 export function moveRulePriority(id: UUID, direction: 'up' | 'down'): void {
-  const active = sortRules(store.getState().rules.filter((r) => !r.deleted_at));
-  const idx = active.findIndex((r) => r.id === id);
-  if (idx < 0) return;
-  const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
-  if (swapIdx < 0 || swapIdx >= active.length) return;
-
-  const now = new Date().toISOString();
-  const reordered = [...active];
-  const [moved] = reordered.splice(idx, 1);
-  reordered.splice(swapIdx, 0, moved);
-
-  const before = active.map((r) => ({ ...r }));
-  store.batch(
-    () => {
-      reordered.forEach((rule, i) => {
-        const newPriority = (i + 1) * 10;
-        if (rule.priority !== newPriority) {
-          store.upsert('rules', {
-            ...rule,
-            priority: newPriority,
-            updated_at: now,
-          });
-        }
-      });
-    },
-    {
-      label: `Reordered rule "${moved.name}"`,
-      undo: () => {
-        store.batch(() => {
-          for (const prev of before) {
-            store.upsert('rules', prev);
-          }
-        });
-      },
-    },
-  );
+  const ordered = sortRules(liveRules());
+  const index = ordered.findIndex((rule) => rule.id === id);
+  const swapIndex = direction === 'up' ? index - 1 : index + 1;
+  if (index < 0 || swapIndex < 0 || swapIndex >= ordered.length) return;
+  const changed = [...ordered];
+  [changed[index], changed[swapIndex]] = [changed[swapIndex], changed[index]];
+  const entries: Array<['rules', Rule]> = changed.flatMap((rule, i) => {
+    const priority = (i + 1) * 10;
+    return rule.priority === priority ? [] : [['rules', { ...rule, priority }] as ['rules', Rule]];
+  });
+  putAll(entries as Parameters<typeof putAll>[0]);
 }
 
 export function deleteRule(id: UUID): void {
-  const existing = store.getState().rules.find((r) => r.id === id);
-  if (!existing) return;
-  const snapshot = { ...existing };
-  store.softDelete('rules', id, {
-    label: `Deleted rule "${existing.name}"`,
-    undo: () => store.upsert('rules', snapshot),
-  });
+  remove('rules', id);
 }
 
-/**
- * Computes the preview of transactions that `rulesToRun` will update.
- */
+export function undoDeleteRule(id: UUID): void {
+  restore('rules', id);
+}
+
 export function computeRulePreview(rulesToRun?: Rule[]): RuleBatchChange[] {
-  const s = store.getState();
-  const activeRules = (rulesToRun ?? s.rules).filter((r) => r.enabled && !r.deleted_at);
-  return previewRuleBatch(activeRules, s.transactions);
+  const state = useDB.getState();
+  const rules = (rulesToRun ?? Object.values(state.rows.rules)).filter((rule) => rule.enabled && !rule.deleted_at);
+  const transactions = Object.values(state.rows.transactions).filter((txn) => !txn.deleted_at);
+  return previewRuleBatch(rules, transactions);
 }
 
-/**
- * Applies a previewed batch of rule changes as one single undoable store transaction.
- */
 export function commitRuleBatch(changes: RuleBatchChange[]): number {
-  if (changes.length === 0) return 0;
-  const s = store.getState();
-  const now = new Date().toISOString();
-
-  const txnSnapshots: Transaction[] = changes.map((c) => ({ ...c.transaction }));
+  if (!changes.length) return 0;
+  const state = useDB.getState();
   const ruleCounts = new Map<UUID, number>();
-  for (const c of changes) {
-    for (const rId of c.matchedRuleIds) {
-      ruleCounts.set(rId, (ruleCounts.get(rId) ?? 0) + 1);
-    }
+  for (const change of changes) for (const id of change.matchedRuleIds) ruleCounts.set(id, (ruleCounts.get(id) ?? 0) + 1);
+  const entries: Array<['transactions', Transaction] | ['rules', Rule]> = [];
+  const now = new Date().toISOString();
+  for (const change of changes) {
+    entries.push(['transactions', { ...change.transaction, ...change.after, updated_at: now }]);
   }
-  const ruleSnapshots: Rule[] = [];
-  for (const rId of ruleCounts.keys()) {
-    const r = s.rules.find((x) => x.id === rId);
-    if (r) ruleSnapshots.push({ ...r });
+  for (const [id, delta] of ruleCounts) {
+    const rule = state.rows.rules[id];
+    if (rule) entries.push(['rules', { ...rule, applied_count: rule.applied_count + delta, updated_at: now }]);
   }
-
-  store.batch(
-    () => {
-      for (const change of changes) {
-        store.upsert('transactions', {
-          ...change.transaction,
-          ...change.after,
-          updated_at: now,
-        });
-      }
-      for (const [rId, delta] of ruleCounts.entries()) {
-        const r = store.getState().rules.find((x) => x.id === rId);
-        if (r) {
-          store.upsert('rules', {
-            ...r,
-            applied_count: (r.applied_count ?? 0) + delta,
-            updated_at: now,
-          });
-        }
-      }
-    },
-    {
-      label: `Applied rules to ${changes.length} ${changes.length === 1 ? 'entry' : 'entries'}`,
-      undo: () => {
-        store.batch(() => {
-          for (const snap of txnSnapshots) {
-            store.upsert('transactions', snap);
-          }
-          for (const rSnap of ruleSnapshots) {
-            store.upsert('rules', rSnap);
-          }
-        });
-      },
-    },
-  );
-
+  putAll(entries as Parameters<typeof putAll>[0]);
   return changes.length;
 }
 
 export function describeCondition(
-  c: RuleCondition,
-  lookup: {
-    accounts?: Account[];
-    categories?: Category[];
-    modes?: PaymentMode[];
-    currency?: string;
-  } = {},
+  condition: RuleCondition,
+  lookup: { accounts?: Account[]; categories?: Category[]; modes?: PaymentMode[]; currency?: string } = {},
 ): string {
   const currency = lookup.currency ?? 'INR';
-  if (c.field === 'amount') {
-    if (c.op === 'between' && Array.isArray(c.value)) {
-      const a = formatMoney(Number(c.value[0]) || 0, { currency });
-      const b = formatMoney(Number(c.value[1]) || 0, { currency });
-      return `amount between ${a} and ${b}`;
+  if (condition.field === 'amount') {
+    if (condition.op === 'between' && Array.isArray(condition.value)) {
+      return `amount between ${formatMoney(Number(condition.value[0]) || 0, { currency })} and ${formatMoney(Number(condition.value[1]) || 0, { currency })}`;
     }
-    const amt = formatMoney(Number(c.value) || 0, { currency });
-    const opLabel = c.op === 'gt' ? '>' : c.op === 'lt' ? '<' : '=';
-    return `amount ${opLabel} ${amt}`;
+    const amount = formatMoney(Number(condition.value) || 0, { currency });
+    const op = condition.op === 'gt' ? '>' : condition.op === 'lt' ? '<' : '=';
+    return `amount ${op} ${amount}`;
   }
-  if (c.field === 'account') {
-    const acct = lookup.accounts?.find((a) => a.id === c.value);
-    return `account is ${acct?.name ?? String(c.value)}`;
-  }
-  if (c.field === 'category') {
-    const cat = lookup.categories?.find((catItem) => catItem.id === c.value);
-    return `category is ${cat?.name ?? (c.value ? String(c.value) : 'uncategorised')}`;
-  }
-  if (c.field === 'mode') {
-    const mode = lookup.modes?.find((m) => m.id === c.value);
-    return `mode is ${mode?.name ?? String(c.value)}`;
-  }
-  const opWords: Record<string, string> = {
-    contains: 'contains',
-    equals: 'is',
-    is: 'is',
-    starts_with: 'starts with',
-    ends_with: 'ends with',
-  };
-  return `${c.field} ${opWords[c.op] ?? c.op} "${String(c.value)}"`;
+  if (condition.field === 'account') return `account is ${lookup.accounts?.find((a) => a.id === condition.value)?.name ?? String(condition.value)}`;
+  if (condition.field === 'category') return `category is ${lookup.categories?.find((c) => c.id === condition.value)?.name ?? (condition.value ? String(condition.value) : 'uncategorised')}`;
+  if (condition.field === 'mode') return `mode is ${lookup.modes?.find((m) => m.id === condition.value)?.name ?? String(condition.value)}`;
+  const words: Record<string, string> = { contains: 'contains', equals: 'is', is: 'is', starts_with: 'starts with', ends_with: 'ends with' };
+  return `${condition.field} ${words[condition.op] ?? condition.op} "${String(condition.value)}"`;
 }
 
 export function describeActions(
   actions: RuleActions,
-  lookup: {
-    accounts?: Account[];
-    categories?: Category[];
-    modes?: PaymentMode[];
-  } = {},
+  lookup: { accounts?: Account[]; categories?: Category[]; modes?: PaymentMode[] } = {},
 ): string[] {
-  const parts: string[] = [];
-  if (actions.category_id) {
-    const cat = lookup.categories?.find((c) => c.id === actions.category_id);
-    parts.push(`Category → ${cat?.name ?? 'Selected'}`);
-  }
-  if (actions.payee) {
-    parts.push(`Payee → ${actions.payee}`);
-  }
-  if (actions.account_id) {
-    const acct = lookup.accounts?.find((a) => a.id === actions.account_id);
-    parts.push(`Account → ${acct?.name ?? 'Selected'}`);
-  }
-  if (actions.mode_id) {
-    const mode = lookup.modes?.find((m) => m.id === actions.mode_id);
-    parts.push(`Mode → ${mode?.name ?? 'Selected'}`);
-  }
-  if (actions.tags_add && actions.tags_add.length > 0) {
-    parts.push(`Add ${actions.tags_add.map((t) => `#${t}`).join(' ')}`);
-  }
-  if (actions.mark_reviewed) {
-    parts.push('Mark reviewed');
-  }
-  if (actions.exclude_from_budget) {
-    parts.push('Exclude from budget');
-  }
-  return parts;
+  const out: string[] = [];
+  if (actions.category_id) out.push(`Category → ${lookup.categories?.find((c) => c.id === actions.category_id)?.name ?? 'Selected'}`);
+  if (actions.payee) out.push(`Payee → ${actions.payee}`);
+  if (actions.account_id) out.push(`Account → ${lookup.accounts?.find((a) => a.id === actions.account_id)?.name ?? 'Selected'}`);
+  if (actions.mode_id) out.push(`Mode → ${lookup.modes?.find((m) => m.id === actions.mode_id)?.name ?? 'Selected'}`);
+  if (actions.tags_add?.length) out.push(`Add ${actions.tags_add.map((tag) => `#${tag}`).join(' ')}`);
+  if (actions.mark_reviewed) out.push('Mark reviewed');
+  if (actions.exclude_from_budget) out.push('Exclude from budget');
+  return out;
 }

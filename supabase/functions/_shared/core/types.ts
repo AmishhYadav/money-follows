@@ -3,6 +3,10 @@
 // never a float, never rupees.
 
 export type LocalDate = string; // YYYY-MM-DD in the owner's timezone
+/** Compatibility name used by capture/import formats for an owner-local calendar date. */
+export type ISODate = LocalDate;
+/** Database and client IDs are UUID strings; kept as an alias for parsing boundaries. */
+export type UUID = string;
 export type LocalTime = string; // HH:MM, 24-hour
 export type Weekday = 1 | 2 | 3 | 4 | 5 | 6 | 7; // Monday = 1
 export type Minor = number; // integer minor units (paise)
@@ -44,6 +48,7 @@ export interface ProfileSettings {
 export type NotifyKind =
   | 'bills'
   | 'trials'
+  | 'goals'
   | 'budgets'
   | 'low_balance'
   | 'card_due'

@@ -42,9 +42,6 @@ export function AppearanceSettings() {
 
   const onToggleHaptics = (next: boolean) => {
     setPrefs({ haptics: next });
-    if (profile) {
-      patchProfile({ settings: { ...profile.settings, haptics: next } });
-    }
     if (next) haptic('tick');
   };
 

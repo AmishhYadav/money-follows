@@ -163,6 +163,18 @@ export function isLocalDate(s: unknown): s is LocalDate {
   return m >= 1 && m <= 12 && d >= 1 && d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
 }
 
+/** Capture/import-facing name for the same strict calendar-date validator. */
+export const isISODate = isLocalDate;
+
+/** Current calendar day in the requested timezone (defaults to the device/runtime zone). */
+export function todayISO(timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'): LocalDate {
+  try {
+    return zonedNow(timeZone).date;
+  } catch {
+    return zonedNow('UTC').date;
+  }
+}
+
 // ─── Money Follows: periods and instants ────────────────────────────────────
 
 const offsetCache = new Map<string, Map<number, number>>();

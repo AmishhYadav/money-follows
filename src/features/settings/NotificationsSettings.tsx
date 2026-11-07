@@ -15,7 +15,9 @@ import { Screen } from '@/ui/Screen';
 import { Sheet } from '@/ui/Sheet';
 import { toast } from '@/ui/Toast';
 
-const NOTIFY_ITEMS: Array<{ kind: NotifyKind; title: string; subtitle: string; group: 'due' | 'digest' }> = [
+type NotifyToggleKind = NotifyKind;
+
+const NOTIFY_ITEMS: Array<{ kind: NotifyToggleKind; title: string; subtitle: string; group: 'due' | 'digest' }> = [
   {
     kind: 'bills',
     title: 'Bills, EMIs & subscriptions',
@@ -26,6 +28,12 @@ const NOTIFY_ITEMS: Array<{ kind: NotifyKind; title: string; subtitle: string; g
     kind: 'trials',
     title: 'Free trials ending',
     subtitle: 'Remind before the first charge hits',
+    group: 'due',
+  },
+  {
+    kind: 'goals',
+    title: 'Goal date reminders',
+    subtitle: 'A week before a goal date while it is still in progress',
     group: 'due',
   },
   {
@@ -82,7 +90,7 @@ export function NotificationsSettings() {
   const profile = useProfile();
   const baseCurrency = useBaseCurrency();
   const settings = profile?.settings ?? {};
-  const notifyMap = (settings.notify ?? {}) as Partial<Record<NotifyKind, boolean>>;
+  const notifyMap = (settings.notify ?? {}) as Partial<Record<NotifyToggleKind, boolean>>;
 
   const [state, setState] = useState<PushState>('off');
   const [busyPush, setBusyPush] = useState(false);
@@ -155,7 +163,7 @@ export function NotificationsSettings() {
     });
   };
 
-  const onToggleKind = (kind: NotifyKind, enabled: boolean) => {
+  const onToggleKind = (kind: NotifyToggleKind, enabled: boolean) => {
     haptic('tick');
     patchSettings({
       notify: {

@@ -13,7 +13,6 @@ import {
   listConnectors,
   openClaude,
   revokeConnectors,
-  savedConnectorUrl,
   type ConnectorRow,
 } from '@/lib/claude';
 import { haptic } from '@/lib/haptics';
@@ -29,7 +28,6 @@ export {
   listConnectors,
   openClaude,
   revokeConnectors,
-  savedConnectorUrl,
   type ConnectorRow,
 };
 

@@ -9,6 +9,7 @@ import type {
   RuleCondition,
   Transaction,
   TransactionKind,
+  TransactionKind,
   TransactionSource,
   UUID,
 } from './types.ts';
@@ -268,8 +269,11 @@ export function previewRuleBatch(rules: Rule[], transactions: Transaction[]): Ru
   const changes: RuleBatchChange[] = [];
 
   for (const txn of transactions) {
-    if (txn.deleted_at || txn.kind === 'transfer') continue;
-    const res = applyRules(rules, txn);
+    if (txn.deleted_at || txn.kind === 'transfer' || txn.kind === 'adjustment') continue;
+    // Adjustment rows are not rule targets. Keep the type assertion local to this
+    // boundary after excluding them; Transaction.kind deliberately includes the
+    // adjustment-only storage kind while RuleTarget does not.
+    const res = applyRules(rules, { ...txn, kind: txn.kind as TransactionKind });
     if (res.matchedRuleIds.length === 0 || res.changedFields.length === 0) continue;
 
     const before: Partial<Transaction> = {};
@@ -323,9 +327,9 @@ export function previewRuleBatch(rules: Rule[], transactions: Transaction[]): Ru
  * Looks up a payee in the user's payee memory (`payees` table) by exact folded name or alias substring.
  */
 export function matchPayeeMemory(
-  payees: Pick<Payee, 'id' | 'name' | 'aliases' | 'default_category_id' | 'default_mode_id' | 'deleted_at'>[],
+  payees: Pick<Payee, 'id' | 'name' | 'aliases' | 'category_id' | 'mode_id' | 'deleted_at'>[],
   rawPayeeOrNote: string,
-): Pick<Payee, 'id' | 'name' | 'aliases' | 'default_category_id' | 'default_mode_id'> | null {
+): Pick<Payee, 'id' | 'name' | 'aliases' | 'category_id' | 'mode_id'> | null {
   const needle = fold(rawPayeeOrNote);
   if (!needle) return null;
 

@@ -1,19 +1,21 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Card, Pill } from '@/ui/Screen';
+import { useState } from 'react';
+import { Card } from '@/ui/Card';
 import { Button } from '@/ui/Button';
 import { Amount } from '@/ui/Amount';
-import { Icon } from '@/ui/icons';
-import { useProfile, useTransactions } from '@/data/hooks';
+import { Glyph } from '@/ui/icons';
+import { useLedger, useProfile } from '@/data/hooks';
 import { parseSms } from '@core/sms';
-import { parseQuickText } from '@core/quicktext';
-import { dedupeKey, isDuplicate, smsHash } from '@core/dedupe';
+import { smsHash, dedupeKey, isDuplicate } from '@core/dedupe';
 import { todayISO } from '@core/dates';
+import { parseQuickText } from '@core/quicktext';
+import type { Transaction } from '@core/types';
 import { captureQuickTextToInbox, captureSmsToInbox } from './keys';
 
 const DISMISSED_HASH_KEY = 'mf:clipboard-dismissed';
 
 export interface ClipboardCandidate {
   kind: 'sms' | 'text';
+  /** Kept in component memory only; never written to storage or sent before Add is pressed. */
   rawText: string;
   hash: string;
   amount: number;
@@ -22,238 +24,110 @@ export interface ClipboardCandidate {
   subtitle: string;
 }
 
-export function detectClipboardCandidate(
-  raw: string,
-  existingTxns: ReturnType<typeof useTransactions>,
-): ClipboardCandidate | null {
-  const trimmed = raw.trim();
-  if (trimmed.length < 4 || trimmed.length > 1000) return null;
-
-  const hash = smsHash(trimmed);
+export function detectClipboardCandidate(raw: string, existingTxns: Transaction[], today = todayISO(), timeZone = 'UTC'): ClipboardCandidate | null {
+  const text = raw.trim();
+  if (text.length < 4 || text.length > 1000) return null;
+  const hash = smsHash(text);
   try {
-    const dismissed = localStorage.getItem(DISMISSED_HASH_KEY);
-    if (dismissed === hash) return null;
+    if (localStorage.getItem(DISMISSED_HASH_KEY) === hash) return null;
   } catch {
-    // ignore
+    // Local storage is optional.
   }
 
-  const today = todayISO();
-
-  // 1. Check if it's a valid bank / card / UPI SMS
-  const sms = parseSms(trimmed);
+  const sms = parseSms(text);
   if (sms) {
-    const dKey = sms.ref
-      ? sms.accountHint.mode === 'upi' || sms.vpa
-        ? `upi:${sms.ref}`
-        : `ref:${sms.ref}`
-      : `sms:${hash.slice(0, 32)}`;
+    const dedupe = sms.ref ? (sms.accountHint.mode === 'upi' || sms.vpa ? `upi:${sms.ref}` : `ref:${sms.ref}`) : `sms:${hash.slice(0, 32)}`;
     const direction = sms.direction === 'credit' ? 'income' : 'expense';
     const payee = sms.merchant || sms.vpa || (direction === 'income' ? 'Bank credit' : 'Card / UPI spend');
-
-    if (
-      isDuplicate(
-        {
-          dedupe_key: dKey,
-          sms_hash: hash,
-          amount: sms.amount,
-          date: today,
-          kind: direction,
-          payee,
-        },
-        existingTxns,
-      )
-    ) {
-      return null;
-    }
-
+    if (isDuplicate({ dedupe_key: dedupe, sms_hash: hash, amount: sms.amount, date: today, kind: direction, payee }, existingTxns, timeZone)) return null;
     return {
-      kind: 'sms',
-      rawText: trimmed,
-      hash,
-      amount: sms.amount,
-      direction,
-      payee,
-      subtitle: [
-        sms.accountHint.institution,
-        sms.last4 ? `ending ${sms.last4}` : null,
-        sms.accountHint.mode?.toUpperCase(),
-      ]
-        .filter(Boolean)
-        .join(' · ') || 'Bank SMS on clipboard',
+      kind: 'sms', rawText: text, hash, amount: sms.amount, direction, payee,
+      subtitle: [sms.accountHint.institution, sms.last4 ? `ending ${sms.last4}` : null, sms.accountHint.mode?.toUpperCase()].filter(Boolean).join(' · ') || 'Bank SMS',
     };
   }
 
-  // 2. Check if it's a short phrase containing an explicit ₹ / Rs / INR amount
-  if (/(?:₹|\brs\.?|\binr)\s*\d/i.test(trimmed) && trimmed.length <= 120) {
-    const quick = parseQuickText(trimmed, { today });
+  if (/(?:₹|\brs\.?|\binr)\s*\d/i.test(text) && text.length <= 120) {
+    const quick = parseQuickText(text, { today });
     if (quick && quick.kind !== 'transfer') {
-      const dKey = dedupeKey({
-        amount: quick.amount,
-        direction: quick.kind,
-        date: quick.date,
-        payee: quick.payee,
-        note: quick.note,
-      });
-      if (
-        isDuplicate(
-          {
-            dedupe_key: dKey,
-            amount: quick.amount,
-            date: quick.date,
-            kind: quick.kind,
-            payee: quick.payee,
-          },
-          existingTxns,
-        )
-      ) {
-        return null;
-      }
-      return {
-        kind: 'text',
-        rawText: trimmed,
-        hash,
-        amount: quick.amount,
-        direction: quick.kind,
-        payee: quick.payee || 'Clipboard entry',
-        subtitle: 'Amount found on clipboard',
-      };
+      const key = dedupeKey({ amount: quick.amount, direction: quick.kind, date: quick.date, payee: quick.payee, note: quick.note });
+      if (isDuplicate({ dedupe_key: key, amount: quick.amount, date: quick.date, kind: quick.kind, payee: quick.payee }, existingTxns, timeZone)) return null;
+      return { kind: 'text', rawText: text, hash, amount: quick.amount, direction: quick.kind, payee: quick.payee || 'Entry', subtitle: 'Amount found in copied text' };
     }
   }
-
   return null;
 }
 
-export function ClipboardAssist({ forceEnabled = false }: { forceEnabled?: boolean }) {
+export function ClipboardAssist() {
+  const { txns } = useLedger();
   const profile = useProfile();
-  const txns = useTransactions();
-  const enabled = forceEnabled || Boolean(profile?.settings?.clipboard_assist);
-
   const [candidate, setCandidate] = useState<ClipboardCandidate | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
 
-  const inspectClipboard = useCallback(async () => {
-    if (!enabled) return;
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) return;
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text) return;
-      const found = detectClipboardCandidate(text, txns);
-      setCandidate(found);
-    } catch {
-      // Clipboard permission not granted or document not focused — fail silently
-    }
-  }, [enabled, txns]);
-
-  useEffect(() => {
-    if (!enabled) {
-      setCandidate(null);
+  const inspectClipboard = async () => {
+    setMessage(null);
+    setCandidate(null);
+    if (!navigator.clipboard?.readText) {
+      setMessage('Clipboard access is unavailable here. You can still add the text in Quick Add.');
       return;
     }
-    void inspectClipboard();
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void inspectClipboard();
-      }
-    };
-    window.addEventListener('focus', inspectClipboard);
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => {
-      window.removeEventListener('focus', inspectClipboard);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-  }, [enabled, inspectClipboard]);
-
-  if (!enabled || !candidate) return null;
-
-  const handleDismiss = () => {
+    setChecking(true);
     try {
-      localStorage.setItem(DISMISSED_HASH_KEY, candidate.hash);
+      const text = await navigator.clipboard.readText();
+      if (!text) {
+        setMessage('The clipboard is empty.');
+      } else {
+        const found = detectClipboardCandidate(text, txns, todayISO(profile?.timezone), profile?.timezone ?? 'UTC');
+        if (found) setCandidate(found);
+        else setMessage('No new bank message or amount was found.');
+      }
     } catch {
-      // ignore
+      setMessage('Clipboard permission was not granted. Paste the text into Quick Add instead.');
+    } finally {
+      setChecking(false);
     }
+  };
+
+  const dismiss = () => {
+    if (!candidate) return;
+    try { localStorage.setItem(DISMISSED_HASH_KEY, candidate.hash); } catch { /* optional */ }
     setCandidate(null);
   };
 
-  const handleAccept = () => {
-    if (candidate.kind === 'sms') {
-      captureSmsToInbox(candidate.rawText);
-    } else {
-      captureQuickTextToInbox(candidate.rawText);
-    }
-    handleDismiss();
+  const accept = () => {
+    if (!candidate) return;
+    if (candidate.kind === 'sms') captureSmsToInbox(candidate.rawText);
+    else captureQuickTextToInbox(candidate.rawText);
+    setCandidate(null);
+    setMessage('Added to your review inbox.');
   };
 
   return (
-    <Card
-      style={{
-        border: '1px solid var(--accent)',
-        background: 'var(--bg-elevated)',
-        marginBottom: 12,
-      }}
-    >
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-          <div
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: 'var(--r-md)',
-              background: 'var(--accent-soft)',
-              color: 'var(--accent-ink)',
-              display: 'grid',
-              placeItems: 'center',
-              flexShrink: 0,
-            }}
-          >
-            <Icon name="sparkle" size={18} />
-          </div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span
-                style={{
-                  fontWeight: 600,
-                  fontSize: 'var(--text-base)',
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {candidate.payee}
-              </span>
-              <Pill tone="accent">Clipboard</Pill>
-            </div>
-            <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
-              {candidate.subtitle}
-            </div>
+    <Card className="mb-3 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid size-9 shrink-0 place-items-center rounded-full bg-surface-2 text-ink-2"><Glyph name="sparkle" size={18} /></span>
+          <div className="min-w-0">
+            <div className="text-body font-medium">Add copied bank text</div>
+            <div className="text-footnote text-ink-2">Clipboard is checked only when you tap the button.</div>
           </div>
         </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          <Amount
-            value={candidate.amount}
-            kind={candidate.direction}
-            size="sm"
-            weight={600}
-          />
-          <Button size="sm" variant="primary" onClick={handleAccept}>
-            Add
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            aria-label="Dismiss clipboard suggestion"
-            onClick={handleDismiss}
-          >
-            <Icon name="close" size={15} />
-          </Button>
-        </div>
+        {!candidate ? <Button size="sm" variant="tinted" loading={checking} onClick={() => void inspectClipboard()}>Check clipboard</Button> : null}
       </div>
+      {message ? <p className="mt-3 text-footnote text-ink-2" role="status">{message}</p> : null}
+      {candidate ? (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-hairline pt-3">
+          <div className="min-w-0">
+            <div className="truncate text-body font-medium">{candidate.payee}</div>
+            <div className="text-footnote text-ink-2">{candidate.subtitle}</div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Amount value={candidate.amount} kind={candidate.direction} size="body" />
+            <Button size="sm" variant="primary" onClick={accept}>Add</Button>
+            <Button size="sm" variant="plain" aria-label="Dismiss clipboard suggestion" onClick={dismiss}><Glyph name="x" size={15} /></Button>
+          </div>
+        </div>
+      ) : null}
     </Card>
   );
 }

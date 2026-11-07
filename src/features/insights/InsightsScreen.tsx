@@ -15,6 +15,7 @@ import { REPORT_GROUPS, REPORTS } from './catalog';
 import { useReportBooks } from './data';
 import { PeriodBar } from './parts';
 import { SpendDonut } from './SpendDonut';
+import { NotesList } from '@/features/claude/NotesList';
 
 export function InsightsScreen() {
   const [offset, setOffset] = useState(0);
@@ -76,6 +77,7 @@ export function InsightsScreen() {
               })}
             </Section>
           ))}
+          <NotesList />
         </div>
       </div>
     </Screen>

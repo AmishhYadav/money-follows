@@ -3,6 +3,7 @@
 
 import type { ISODate, Minor, Transaction, UUID } from './types.ts';
 import { fold } from './text.ts';
+import { localDateOf } from './dates.ts';
 
 // Compact pure-JS SHA-256 implementation (FIPS 180-4) returning 64-char lowercase hex.
 const K: number[] = [
@@ -168,8 +169,9 @@ export function isDuplicate(
   },
   existing: Pick<
     Transaction,
-    'dedupe_key' | 'meta' | 'amount' | 'date' | 'kind' | 'account_id' | 'payee' | 'note' | 'deleted_at'
+    'dedupe_key' | 'meta' | 'amount' | 'occurred_at' | 'kind' | 'account_id' | 'payee' | 'note' | 'deleted_at'
   >[],
+  timeZone = 'UTC',
 ): boolean {
   const candKey = candidate.dedupe_key || null;
   const candSmsHash = candidate.sms_hash || null;
@@ -186,7 +188,7 @@ export function isDuplicate(
     }
     // Content match on same date + same amount + same kind + non-empty folded payee/note
     if (
-      row.date === candidate.date &&
+      localDateOf(row.occurred_at, timeZone) === candidate.date &&
       row.amount === candidate.amount &&
       (!candidate.kind || row.kind === candidate.kind) &&
       (!candidate.account_id || !row.account_id || row.account_id === candidate.account_id)

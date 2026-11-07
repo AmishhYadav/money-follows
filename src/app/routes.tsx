@@ -8,7 +8,7 @@
 import type { ComponentType, ReactNode } from 'react';
 import type { RouteObject } from 'react-router';
 import { HomeScreen } from '@/features/home/HomeScreen';
-import { NotFound, Placeholder } from './Placeholder';
+import { NotFound } from './Placeholder';
 
 // Every screen but Home loads on first visit. Route-level `lazy` makes the router wait for the
 // chunk while the current screen stays up, instead of the app dropping to a spinner; App.tsx
@@ -45,6 +45,19 @@ const raw: Record<string, Loader> = {
   categories: () => import('@/features/categories/CategoriesScreen'),
   category: () => import('@/features/categories/CategoryScreen'),
   modes: () => import('@/features/categories/ModesScreen'),
+  settings: () => import('@/features/settings/SettingsScreen'),
+  appearance: () => import('@/features/settings/AppearanceSettings'),
+  privacy: () => import('@/features/settings/PrivacySettings'),
+  notifications: () => import('@/features/settings/NotificationsSettings'),
+  currency: () => import('@/features/settings/CurrencySettings'),
+  dataSettings: () => import('@/features/settings/DataSettings'),
+  claude: () => import('@/features/claude/ClaudeScreen'),
+  shortcuts: () => import('@/features/capture/ShortcutsScreen'),
+  smsSetup: () => import('@/features/capture/SmsSetup'),
+  rules: () => import('@/features/rules/RulesScreen'),
+  rule: () => import('@/features/rules/RuleScreen'),
+  importWizard: () => import('@/features/dataio/ImportWizard'),
+  exportScreen: () => import('@/features/dataio/ExportScreen'),
 };
 
 type Key = string;
@@ -102,7 +115,19 @@ const screens: ScreenRoute[] = [
   { path: 'settings/categories', ...lazyRoute('categories', 'CategoriesScreen') },
   { path: 'settings/categories/:id', ...lazyRoute('category', 'CategoryScreen') },
   { path: 'settings/modes', ...lazyRoute('modes', 'ModesScreen') },
-  { path: 'settings', element: <Placeholder title="Settings" note="Accounts, categories, budgets, automation and privacy." back /> },
+  { path: 'settings/appearance', ...lazyRoute('appearance', 'AppearanceSettings') },
+  { path: 'settings/privacy', ...lazyRoute('privacy', 'PrivacySettings') },
+  { path: 'settings/notifications', ...lazyRoute('notifications', 'NotificationsSettings') },
+  { path: 'settings/currency', ...lazyRoute('currency', 'CurrencySettings') },
+  { path: 'settings/data', ...lazyRoute('dataSettings', 'DataSettings') },
+  { path: 'settings/claude', ...lazyRoute('claude', 'ClaudeScreen') },
+  { path: 'settings/shortcuts', ...lazyRoute('shortcuts', 'ShortcutsScreen') },
+  { path: 'settings/sms', ...lazyRoute('smsSetup', 'SmsSetup') },
+  { path: 'settings/rules/:id', ...lazyRoute('rule', 'RuleScreen') },
+  { path: 'settings/rules', ...lazyRoute('rules', 'RulesScreen') },
+  { path: 'settings/import', ...lazyRoute('importWizard', 'ImportWizard') },
+  { path: 'settings/export', ...lazyRoute('exportScreen', 'ExportScreen') },
+  { path: 'settings', ...lazyRoute('settings', 'SettingsScreen') },
   { path: '*', element: <NotFound /> },
 ];
 

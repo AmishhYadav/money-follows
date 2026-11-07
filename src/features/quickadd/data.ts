@@ -144,7 +144,7 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
   }
   const before = opts.editId ? (state.rows.transactions[opts.editId] ?? null) : null;
   const ruleResult =
-    d.kind === 'transfer'
+    d.kind === 'transfer' || d.kind === 'adjustment'
       ? null
       : applyRules(Object.values(state.rows.rules), {
           kind: d.kind,

@@ -1,15 +1,15 @@
-// Shortcut key (`mfs_…`) generation, local caching, and Supabase `access_tokens` registration.
-// Mirrors the pattern in `src/lib/claude.ts` with `kind: 'shortcut'` and prefix `mfs_`.
+// Shortcut key creation, server registration, and local capture helpers.
 
-import { getSupabase, isOnlineMode } from '@/data/supabase';
-import { store, newId } from '@/data/store';
-import { sha256Hex, dedupeKey, smsHash } from '@core/dedupe';
+import { supabase } from '@/data/supabase';
+import { SUPABASE_URL } from '@/config';
+import { useDB, put, patch, newId } from '@/data/store';
+import { sha256Hex, dedupeKey, isDuplicate, smsHash } from '@core/dedupe';
 import { parseQuickText } from '@core/quicktext';
 import { parseSms } from '@core/sms';
 import { applyRules, matchPayeeMemory } from '@core/rules';
 import { fold } from '@core/text';
-import { todayISO } from '@core/dates';
-import type { Transaction, UUID } from '@core/types';
+import { todayISO, type LocalDate } from '@core/dates';
+import type { Account, PaymentMode, Transaction, UUID } from '@core/types';
 
 const STORAGE_KEY = 'mf:shortcut';
 
@@ -24,8 +24,7 @@ export function readStoredShortcutKey(): StoredShortcutKey | null {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as StoredShortcutKey;
-    if (!parsed?.key?.startsWith('mfs_') || !parsed.hash) return null;
-    return parsed;
+    return parsed?.key?.startsWith('mfs_') && parsed.hash ? parsed : null;
   } catch {
     return null;
   }
@@ -33,54 +32,39 @@ export function readStoredShortcutKey(): StoredShortcutKey | null {
 
 function writeStoredShortcutKey(entry: StoredShortcutKey | null): void {
   try {
-    if (!entry) localStorage.removeItem(STORAGE_KEY);
-    else localStorage.setItem(STORAGE_KEY, JSON.stringify(entry));
+    if (entry) localStorage.setItem(STORAGE_KEY, JSON.stringify(entry));
+    else localStorage.removeItem(STORAGE_KEY);
   } catch {
-    // ignore storage errors
+    // Browser storage can be unavailable in private browsing; in-memory use still works.
   }
 }
 
 function randomHex(bytes: number): string {
-  const buf = new Uint8Array(bytes);
-  crypto.getRandomValues(buf);
-  return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+  const buffer = new Uint8Array(bytes);
+  crypto.getRandomValues(buffer);
+  return Array.from(buffer, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function upsertShortcutHashOnServer(hash: string): Promise<void> {
-  if (!isOnlineMode()) return;
-  const sb = getSupabase();
-  const userId = store.getState().profile?.id;
-  if (!sb || !userId) return;
-
-  await sb
-    .from('access_tokens')
-    .update({ revoked_at: new Date().toISOString() })
-    .eq('user_id', userId)
-    .eq('kind', 'shortcut')
-    .is('revoked_at', null);
-
-  await sb.from('access_tokens').insert({
+async function saveShortcutHashOnServer(hash: string): Promise<void> {
+  const userId = useDB.getState().userId;
+  if (!userId) return;
+  const { error: deleteError } = await supabase.from('access_tokens').delete().eq('user_id', userId).eq('kind', 'shortcut');
+  if (deleteError) throw deleteError;
+  const { error: insertError } = await supabase.from('access_tokens').insert({
     user_id: userId,
     kind: 'shortcut',
     label: 'Apple Shortcuts',
     token_hash: hash,
   });
+  if (insertError) throw insertError;
 }
 
-/**
- * Generates (or rotates) a fresh `mfs_…` shortcut key, persists the raw key locally,
- * and stores only its 64-char SHA-256 hex digest in `access_tokens` (`kind = 'shortcut'`).
- */
+/** Shows the raw key once and stores only its SHA-256 digest in the owner's access_tokens rows. */
 export async function generateShortcutKey(): Promise<StoredShortcutKey> {
-  const raw = `mfs_${randomHex(20)}`;
-  const hash = sha256Hex(raw);
-  const entry: StoredShortcutKey = {
-    key: raw,
-    hash,
-    createdAt: new Date().toISOString(),
-  };
+  const key = `mfs_${randomHex(20)}`;
+  const entry = { key, hash: sha256Hex(key), createdAt: new Date().toISOString() };
+  await saveShortcutHashOnServer(entry.hash);
   writeStoredShortcutKey(entry);
-  await upsertShortcutHashOnServer(hash);
   return entry;
 }
 
@@ -92,30 +76,19 @@ export async function ensureShortcutKey(): Promise<StoredShortcutKey> {
 
 export async function revokeShortcutKey(): Promise<void> {
   writeStoredShortcutKey(null);
-  if (!isOnlineMode()) return;
-  const sb = getSupabase();
-  const userId = store.getState().profile?.id;
-  if (!sb || !userId) return;
-  await sb
-    .from('access_tokens')
-    .update({ revoked_at: new Date().toISOString() })
-    .eq('user_id', userId)
-    .eq('kind', 'shortcut')
-    .is('revoked_at', null);
+  const userId = useDB.getState().userId;
+  if (!userId) return;
+  const { error } = await supabase.from('access_tokens').delete().eq('user_id', userId).eq('kind', 'shortcut');
+  if (error) throw error;
 }
 
 export function apiBaseUrl(): string {
-  const envUrl = import.meta.env.VITE_API_URL as string | undefined;
-  if (envUrl) return envUrl.replace(/\/$/, '');
-  if (typeof window !== 'undefined') return `${window.location.origin}/api`;
-  return 'https://moneyfollows.app/api';
+  const configured = import.meta.env.VITE_API_URL as string | undefined;
+  if (configured) return configured.replace(/\/$/, '');
+  return `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/api`;
 }
 
-export function captureEndpointUrls(key?: string): {
-  textUrl: string;
-  smsUrl: string;
-  summaryUrl: string;
-} {
+export function captureEndpointUrls(key?: string): { textUrl: string; smsUrl: string; summaryUrl: string } {
   const base = apiBaseUrl();
   const q = key ? `?key=${encodeURIComponent(key)}` : '';
   return {
@@ -125,212 +98,207 @@ export function captureEndpointUrls(key?: string): {
   };
 }
 
-/**
- * Captures a shorthand text string directly into the local ledger inbox (applying payee memory & rules).
- * Used by the interactive tester in ShortcutsScreen and by ClipboardAssist.
- */
+function localNoon(date: LocalDate, timeZone: string): string {
+  const [year, month, day] = date.split('-').map(Number);
+  const guess = Date.UTC(year, month - 1, day, 12);
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(new Date(guess));
+  const p = Object.fromEntries(parts.filter((part) => part.type !== 'literal').map((part) => [part.type, Number(part.value)]));
+  const displayedAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
+  return new Date(guess - (displayedAsUtc - guess)).toISOString();
+}
+
+function liveRows<K extends 'accounts' | 'categories' | 'payment_modes' | 'payees' | 'rules' | 'transactions'>(table: K) {
+  return Object.values(useDB.getState().rows[table]).filter((row) => !row.deleted_at);
+}
+
+function recordLocalCapture(fields: {
+  kind: 'expense' | 'income' | 'transfer';
+  amount: number;
+  date: LocalDate;
+  accountId: UUID | null;
+  toAccountId?: UUID | null;
+  categoryId: UUID | null;
+  modeId: UUID | null;
+  payee: string;
+  payeeId: UUID | null;
+  note: string;
+  tags: string[];
+  source: 'shortcut' | 'sms';
+  dedupeKey: string;
+  meta: Record<string, unknown>;
+  needsReview?: boolean;
+}): Transaction | null {
+  const state = useDB.getState();
+  const userId = state.userId ?? state.profile?.id;
+  if (!userId) return null;
+  const existing = liveRows('transactions');
+  if (isDuplicate({ dedupe_key: fields.dedupeKey, amount: fields.amount, date: fields.date, kind: fields.kind, account_id: fields.accountId, payee: fields.payee }, existing, state.profile?.timezone ?? 'UTC')) return null;
+  const now = new Date().toISOString();
+  const currency = state.profile?.base_currency ?? 'INR';
+  const txn: Transaction = {
+    id: newId(),
+    user_id: userId,
+    deleted_at: null,
+    kind: fields.kind,
+    amount: fields.amount,
+    currency,
+    fx_rate: 1,
+    amount_base: fields.amount,
+    account_id: fields.accountId,
+    to_account_id: fields.toAccountId ?? null,
+    to_amount: fields.toAccountId ? fields.amount : null,
+    category_id: fields.categoryId,
+    payee_id: fields.payeeId,
+    payee: fields.payee || 'Entry',
+    mode_id: fields.modeId,
+    occurred_at: localNoon(fields.date, state.profile?.timezone ?? 'UTC'),
+    note: fields.note,
+    tags: fields.tags,
+    status: 'cleared',
+    needs_review: fields.needsReview ?? true,
+    source: fields.source,
+    recurring_id: null,
+    goal_id: null,
+    group_id: null,
+    paid_by_person_id: null,
+    my_share: null,
+    exclude_from_budget: false,
+    dedupe_key: fields.dedupeKey,
+    meta: fields.meta,
+    created_at: now,
+    updated_at: now,
+  };
+  put('transactions', txn);
+  return txn;
+}
+
+function incrementMatchedRules(ids: UUID[]): void {
+  const rules = useDB.getState().rows.rules;
+  for (const id of ids) {
+    const rule = rules[id];
+    if (rule && !rule.deleted_at) patch('rules', id, { applied_count: rule.applied_count + 1 });
+  }
+}
+
 export function captureQuickTextToInbox(rawText: string): Transaction | null {
-  const s = store.getState();
+  const state = useDB.getState();
+  const defaultAccountId = state.profile?.settings.default_account_id ?? null;
   const parsed = parseQuickText(rawText, {
-    today: todayISO(),
-    accounts: s.accounts,
-    categories: s.categories,
-    modes: s.payment_modes,
-    payees: s.payees,
+    today: todayISO(state.profile?.timezone),
+    defaultAccountId,
+    accounts: liveRows('accounts'),
+    categories: liveRows('categories'),
+    modes: liveRows('payment_modes'),
+    payees: liveRows('payees'),
   });
   if (!parsed) return null;
-
-  const target = {
+  const memory = matchPayeeMemory(liveRows('payees'), parsed.payee);
+  const target = applyRules(liveRows('rules'), {
     kind: parsed.kind,
     amount: parsed.amount,
     account_id: parsed.accountId,
     category_id: parsed.categoryId,
     mode_id: parsed.modeId,
-    payee: parsed.payee,
+    payee: memory?.name ?? parsed.payee,
     note: parsed.note,
     tags: parsed.tags,
     source: 'shortcut' as const,
     needs_review: true,
     exclude_from_budget: false,
     manual_category: false,
-  };
-
-  const applied = applyRules(s.rules, target);
-  const finalTarget = applied.target;
-  const now = new Date().toISOString();
-  const id = newId();
-  const key = dedupeKey({
-    accountId: finalTarget.account_id,
-    amount: finalTarget.amount,
-    direction: finalTarget.kind,
-    date: parsed.date,
-    payee: finalTarget.payee,
-    note: finalTarget.note,
   });
-
-  const txn: Transaction = {
-    id,
-    user_id: s.profile?.id ?? ('00000000-0000-0000-0000-000000000000' as UUID),
-    kind: finalTarget.kind,
-    amount: finalTarget.amount,
-    currency: s.profile?.currency ?? 'INR',
-    fx_rate: 1,
-    native_amount: finalTarget.amount,
-    account_id: finalTarget.account_id ?? null,
-    to_account_id: parsed.toAccountId,
-    category_id: finalTarget.category_id ?? null,
-    mode_id: finalTarget.mode_id ?? null,
+  const result = target.target;
+  const txn = recordLocalCapture({
+    kind: result.kind ?? parsed.kind,
+    amount: result.amount,
     date: parsed.date,
-    time: null,
-    payee: finalTarget.payee || 'Entry',
-    note: finalTarget.note || '',
-    tags: finalTarget.tags ?? [],
-    attachment_path: null,
-    recurring_id: null,
-    parent_id: null,
+    accountId: result.account_id ?? null,
+    toAccountId: parsed.toAccountId,
+    categoryId: result.category_id ?? null,
+    modeId: result.mode_id ?? null,
+    payee: result.payee ?? 'Entry',
+    payeeId: memory?.id ?? null,
+    note: result.note ?? '',
+    tags: result.tags ?? [],
     source: 'shortcut',
-    needs_review: finalTarget.needs_review ?? true,
-    exclude_from_budget: finalTarget.exclude_from_budget ?? false,
-    dedupe_key: key,
+    dedupeKey: dedupeKey({ accountId: result.account_id, amount: result.amount, direction: result.kind, date: parsed.date, payee: result.payee, note: result.note }),
     meta: { via: 'shortcut' },
-    created_at: now,
-    updated_at: now,
-    deleted_at: null,
-  };
-
-  store.upsert('transactions', txn, {
-    label: `Captured ${txn.payee}`,
-    undo: () => store.softDelete('transactions', txn.id),
+    needsReview: result.needs_review,
   });
-
-  for (const rId of applied.matchedRuleIds) {
-    const rule = s.rules.find((r) => r.id === rId);
-    if (rule) {
-      store.upsert('rules', {
-        ...rule,
-        applied_count: (rule.applied_count ?? 0) + 1,
-        updated_at: now,
-      });
-    }
-  }
-
+  if (txn) incrementMatchedRules(target.matchedRuleIds);
   return txn;
 }
 
-/**
- * Captures a bank/UPI SMS string directly into the local ledger inbox (applying payee memory & rules).
- * Used by the interactive tester in SmsSetup and by ClipboardAssist.
- */
+function resolveAccountForSms(accounts: Account[], last4: string | null, institution: string | null, type: 'bank' | 'credit_card' | 'wallet' | null): Account | null {
+  const candidates = accounts.filter((account) => !account.archived && !account.deleted_at);
+  if (last4) {
+    const match = candidates.find((account) => account.last4?.slice(-4) === last4.slice(-4));
+    if (match) return match;
+  }
+  if (institution) {
+    const match = candidates.find((account) => fold(account.name).includes(fold(institution)) || fold(account.institution).includes(fold(institution)));
+    if (match) return match;
+  }
+  if (type) {
+    const match = candidates.find((account) => account.type === type);
+    if (match) return match;
+  }
+  const preferred = useDB.getState().profile?.settings.default_account_id;
+  return candidates.find((account) => account.id === preferred) ?? candidates[0] ?? null;
+}
+
+function resolveSmsMode(modes: PaymentMode[], key: string | null): PaymentMode | null {
+  if (!key) return null;
+  const aliases: Record<string, string[]> = { upi: ['upi'], bank: ['net_banking'], netbanking: ['net_banking'], credit_card: ['credit_card'], debit_card: ['debit_card'], wallet: ['wallet'] };
+  const candidates = aliases[key] ?? [key];
+  return modes.find((mode) => !mode.archived && !mode.deleted_at && (candidates.includes(mode.key) || fold(mode.name) === key)) ?? null;
+}
+
 export function captureSmsToInbox(rawSms: string): Transaction | null {
   const parsed = parseSms(rawSms);
   if (!parsed) return null;
-
-  const s = store.getState();
-  const activeAccounts = s.accounts.filter((a) => !a.archived && !a.deleted_at);
-  let matchedAcct =
-    (parsed.last4
-      ? activeAccounts.find((a) => a.last4 && a.last4.slice(-4) === parsed.last4?.slice(-4))
-      : undefined) ??
-    (parsed.accountHint.institution
-      ? activeAccounts.find((a) => {
-          const instFold = fold(parsed.accountHint.institution ?? '');
-          return (
-            fold(a.name).includes(instFold) || fold(a.institution ?? '').includes(instFold)
-          );
-        })
-      : undefined) ??
-    activeAccounts.find((a) => a.is_default) ??
-    activeAccounts[0] ??
-    null;
-
-  const activeModes = s.payment_modes.filter((m) => !m.archived && !m.deleted_at);
-  const matchedMode = parsed.accountHint.mode
-    ? activeModes.find(
-        (m) => m.slug === parsed.accountHint.mode || fold(m.name) === parsed.accountHint.mode,
-      ) ?? null
-    : null;
-
+  const state = useDB.getState();
+  const accounts = liveRows('accounts');
+  const modes = liveRows('payment_modes');
+  const payees = liveRows('payees');
+  const mode = resolveSmsMode(modes, parsed.accountHint.mode);
+  const account = resolveAccountForSms(accounts, parsed.last4, parsed.accountHint.institution, parsed.accountHint.type);
   const kind = parsed.direction === 'credit' ? 'income' : 'expense';
-  const rawMerchant =
-    parsed.merchant || parsed.vpa || (kind === 'income' ? 'Bank credit' : 'Card / UPI spend');
-  const memPayee = matchPayeeMemory(s.payees, rawMerchant);
-
-  const target = {
-    kind: kind as 'expense' | 'income',
+  const rawPayee = parsed.merchant || parsed.vpa || (kind === 'income' ? 'Bank credit' : 'Card / UPI spend');
+  const memory = matchPayeeMemory(payees, rawPayee);
+  const applied = applyRules(liveRows('rules'), {
+    kind,
     amount: parsed.amount,
-    account_id: matchedAcct?.id ?? null,
-    category_id: memPayee?.default_category_id ?? null,
-    mode_id: matchedMode?.id ?? memPayee?.default_mode_id ?? null,
-    payee: memPayee?.name ?? rawMerchant,
-    note: parsed.vpa && parsed.vpa !== (memPayee?.name ?? rawMerchant) ? `UPI ${parsed.vpa}` : '',
-    tags: [] as string[],
+    account_id: account?.id ?? null,
+    category_id: memory?.category_id ?? null,
+    mode_id: mode?.id ?? memory?.mode_id ?? null,
+    payee: memory?.name ?? rawPayee,
+    note: parsed.vpa && parsed.vpa !== rawPayee ? `UPI ${parsed.vpa}` : '',
+    tags: [],
     source: 'sms' as const,
     needs_review: true,
     exclude_from_budget: false,
     manual_category: false,
-  };
-
-  const applied = applyRules(s.rules, target);
-  const finalTarget = applied.target;
-  const hash = smsHash(rawSms);
-  const key = parsed.ref
-    ? parsed.accountHint.mode === 'upi' || parsed.vpa
-      ? `upi:${parsed.ref}`
-      : `ref:${parsed.ref}`
-    : `sms:${hash.slice(0, 32)}`;
-
-  const now = new Date().toISOString();
-  const txn: Transaction = {
-    id: newId(),
-    user_id: s.profile?.id ?? ('00000000-0000-0000-0000-000000000000' as UUID),
-    kind: finalTarget.kind,
-    amount: finalTarget.amount,
-    currency: s.profile?.currency ?? 'INR',
-    fx_rate: 1,
-    native_amount: finalTarget.amount,
-    account_id: finalTarget.account_id ?? null,
-    to_account_id: null,
-    category_id: finalTarget.category_id ?? null,
-    mode_id: finalTarget.mode_id ?? null,
-    date: todayISO(),
-    time: null,
-    payee: finalTarget.payee || 'Entry',
-    note: finalTarget.note || '',
-    tags: finalTarget.tags ?? [],
-    attachment_path: null,
-    recurring_id: null,
-    parent_id: null,
-    source: 'sms',
-    needs_review: finalTarget.needs_review ?? true,
-    exclude_from_budget: finalTarget.exclude_from_budget ?? false,
-    dedupe_key: key,
-    meta: {
-      via: 'sms',
-      sms_hash: hash,
-      ...(parsed.ref ? { upi_ref: parsed.ref } : {}),
-      ...(parsed.last4 ? { bank_last4: parsed.last4 } : {}),
-      ...(parsed.vpa ? { vpa: parsed.vpa } : {}),
-    },
-    created_at: now,
-    updated_at: now,
-    deleted_at: null,
-  };
-
-  store.upsert('transactions', txn, {
-    label: `Captured SMS · ${txn.payee}`,
-    undo: () => store.softDelete('transactions', txn.id),
   });
-
-  for (const rId of applied.matchedRuleIds) {
-    const rule = s.rules.find((r) => r.id === rId);
-    if (rule) {
-      store.upsert('rules', {
-        ...rule,
-        applied_count: (rule.applied_count ?? 0) + 1,
-        updated_at: now,
-      });
-    }
-  }
-
+  const result = applied.target;
+  const hash = smsHash(rawSms);
+  const key = parsed.ref ? (parsed.accountHint.mode === 'upi' || parsed.vpa ? `upi:${parsed.ref}` : `ref:${parsed.ref}`) : `sms:${hash.slice(0, 32)}`;
+  const txn = recordLocalCapture({
+    kind: result.kind ?? kind,
+    amount: result.amount,
+    date: todayISO(state.profile?.timezone),
+    accountId: result.account_id ?? null,
+    categoryId: result.category_id ?? null,
+    modeId: result.mode_id ?? null,
+    payee: result.payee ?? rawPayee,
+    payeeId: memory?.id ?? null,
+    note: result.note ?? '',
+    tags: result.tags ?? [],
+    source: 'sms',
+    dedupeKey: key,
+    meta: { via: 'sms', sms_hash: hash, ...(parsed.ref ? { upi_ref: parsed.ref } : {}), ...(parsed.last4 ? { bank_last4: parsed.last4 } : {}), ...(parsed.vpa ? { vpa: parsed.vpa } : {}) },
+    needsReview: result.needs_review,
+  });
+  if (txn) incrementMatchedRules(applied.matchedRuleIds);
   return txn;
 }

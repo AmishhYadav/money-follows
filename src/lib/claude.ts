@@ -7,7 +7,15 @@ import { useDB } from '@/data/store';
 import { deviceLabel } from './platform';
 
 export const CLAUDE_CONNECTORS_URL = 'https://claude.ai/settings/connectors';
-const LOCAL_KEY = 'mf:connector';
+const LEGACY_LOCAL_KEY = 'mf:connector';
+
+function clearLegacyConnectorUrl() {
+  try {
+    localStorage.removeItem(LEGACY_LOCAL_KEY);
+  } catch {
+    // Storage can be unavailable in private browsing; connector creation still works.
+  }
+}
 
 export interface ConnectorRow {
   id: string;
@@ -20,14 +28,6 @@ export function connectorUrl(key: string) {
   return `${API_URL}/mcp/${key}`;
 }
 
-export function savedConnectorUrl(): string | null {
-  try {
-    return localStorage.getItem(LOCAL_KEY);
-  } catch {
-    return null;
-  }
-}
-
 async function sha256Hex(input: string) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -35,6 +35,7 @@ async function sha256Hex(input: string) {
 
 /** Make a new connector link. Only its hash is stored on the server. */
 export async function createConnector(): Promise<string> {
+  clearLegacyConnectorUrl();
   const bytes = crypto.getRandomValues(new Uint8Array(24));
   const key = 'mfc_' + btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const { error } = await supabase.from('access_tokens').insert({
@@ -44,16 +45,12 @@ export async function createConnector(): Promise<string> {
     label: `Created on ${deviceLabel()}`,
   });
   if (error) throw error;
-  const url = connectorUrl(key);
-  try {
-    localStorage.setItem(LOCAL_KEY, url);
-  } catch {
-    /* shown once anyway */
-  }
-  return url;
+  // The raw secret is returned once to the screen and is never written to storage.
+  return connectorUrl(key);
 }
 
 export async function listConnectors(): Promise<ConnectorRow[]> {
+  clearLegacyConnectorUrl();
   const { data, error } = await supabase
     .from('access_tokens')
     .select('id, label, created_at, last_used_at')
@@ -64,13 +61,9 @@ export async function listConnectors(): Promise<ConnectorRow[]> {
 }
 
 export async function revokeConnectors(): Promise<void> {
+  clearLegacyConnectorUrl();
   const { error } = await supabase.from('access_tokens').delete().eq('kind', 'connector');
   if (error) throw error;
-  try {
-    localStorage.removeItem(LOCAL_KEY);
-  } catch {
-    /* ignore */
-  }
 }
 
 /**

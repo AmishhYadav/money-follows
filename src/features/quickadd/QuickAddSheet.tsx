@@ -36,6 +36,7 @@ import { ReceiptsField, TagsField, type PendingReceipt } from './MoreFields';
 import { attachReceipt } from './receipts';
 import { prefillFromTemplate, removeTemplate, saveTemplate, templateName, useTemplates } from './templates';
 import { useLongPress } from './useLongPress';
+import { ClipboardAssist } from '@/features/capture/ClipboardAssist';
 
 const LONG_PRESS_MS = 450;
 const predictionHistoryCache = new WeakMap<Transaction[], Map<string, HistoryItem[]>>();
@@ -389,6 +390,9 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
       </div>
 
       <div className="no-scrollbar min-h-0 flex-1 overflow-y-auto">
+        <div className="px-4 pt-2">
+          <ClipboardAssist />
+        </div>
         {/* Amount */}
         <div className={`px-5 pt-2 pb-1 text-center ${nudge === 'amount' ? 'm-nudge' : ''}`}>
           <p

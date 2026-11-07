@@ -3,16 +3,17 @@
 // applies payee memory and active categorisation rules, enforces idempotency on `dedupe_key`,
 // and sends a Web Push notification when `profile.settings.notify.captures` is enabled.
 
-import { adminClient, corsPreflight, err, json } from '../_shared/server.ts';
+import { adminClient, preflight, json } from '../_shared/server.ts';
 import { sendPush, type VapidKeys } from '../_shared/webpush.ts';
 import { parseSms } from '../_shared/core/sms.ts';
 import { parseQuickText } from '../_shared/core/quicktext.ts';
 import { applyRules, matchPayeeMemory } from '../_shared/core/rules.ts';
 import { dedupeKey, sha256Hex, smsHash } from '../_shared/core/dedupe.ts';
 import { formatMoney } from '../_shared/core/money.ts';
-import { currentMonth, daysLeftInMonth, isISODate, monthBounds, todayISO } from '../_shared/core/dates.ts';
+import { addDays, daysLeftIn, isISODate, localDateOf, periodOf, todayISO, zonedToUtc } from '../_shared/core/dates.ts';
 import { fold } from '../_shared/core/text.ts';
-import { monthCashflow, safeToSpend } from '../_shared/core/ledger.ts';
+import { incomeOf, linesByTxn, spendParts } from '../_shared/core/ledger.ts';
+import { budgetFor, safeToSpend } from '../_shared/core/budget.ts';
 import type {
   Account,
   Budget,
@@ -52,6 +53,10 @@ function extractShortcutToken(req: Request, url: URL, bodyKey?: unknown): string
   return null;
 }
 
+function err(message: string, status = 400, code = 'request_error'): Response {
+  return json({ error: message, code }, { status });
+}
+
 async function authenticateShortcut(
   admin: CaptureAdmin,
   rawToken: string | null,
@@ -62,10 +67,9 @@ async function authenticateShortcut(
   const hash = sha256Hex(rawToken);
   const { data, error } = await admin
     .from('access_tokens')
-    .select('id, user_id, kind, revoked_at')
+    .select('id, user_id, kind')
     .eq('token_hash', hash)
     .eq('kind', 'shortcut')
-    .is('revoked_at', null)
     .maybeSingle();
 
   if (error || !data?.user_id) {
@@ -132,7 +136,7 @@ function resolveAccountForSms(
     });
     if (candidates.length > 0) {
       if (typeHint) {
-        const typed = candidates.find((a) => a.kind === typeHint);
+        const typed = candidates.find((a) => a.type === typeHint);
         if (typed) return typed;
       }
       return candidates[0];
@@ -140,7 +144,7 @@ function resolveAccountForSms(
   }
 
   if (typeHint) {
-    const byKind = active.find((a) => a.kind === typeHint);
+    const byKind = active.find((a) => a.type === typeHint);
     if (byKind) return byKind;
   }
 
@@ -150,9 +154,14 @@ function resolveAccountForSms(
 function resolveModeBySlug(modes: PaymentMode[], slug: string | null): PaymentMode | null {
   if (!slug) return null;
   const active = modes.filter((m) => !m.archived && !m.deleted_at);
+  const aliases: Record<string, string[]> = {
+    card: ['debit_card', 'credit_card'],
+    bank: ['net_banking'],
+    netbanking: ['net_banking'],
+  };
+  const keys = aliases[slug] ?? [slug];
   return (
-    active.find((m) => m.slug === slug || fold(m.name) === slug) ??
-    (slug === 'bank' ? active.find((m) => m.slug === 'netbanking' || m.slug === 'upi') ?? null : null)
+    active.find((m) => keys.includes(m.key) || fold(m.name) === slug) ?? null
   );
 }
 
@@ -333,7 +342,7 @@ export async function serveCapture(
   admin: CaptureAdmin,
   opts: CaptureOptions = {},
 ): Promise<Response> {
-  const pre = corsPreflight(req);
+  const pre = preflight(req);
   if (pre) return pre;
 
   const url = new URL(req.url);
@@ -349,46 +358,62 @@ export async function serveCapture(
 
   // ── GET /capture/summary ──────────────────────────────────────────────────
   if (req.method === 'GET' && path === '/capture/summary') {
-    const month = currentMonth(now);
-    const { start, end } = monthBounds(month);
+    const profileRes = await admin.from('profiles').select('*').eq('id', userId).maybeSingle();
+    const profile = (profileRes.data as Profile | null) ?? null;
+    const timezone = profile?.timezone ?? 'UTC';
+    const today = todayISO(timezone, now);
+    const period = periodOf(today, profile?.month_start_day ?? 1);
+    const month = period.month;
+    const startAt = zonedToUtc(period.start, '00:00', timezone).toISOString();
+    const endAt = zonedToUtc(addDays(period.end, 1), '00:00', timezone).toISOString();
 
-    const [profRes, txRes, budRes] = await Promise.all([
-      admin.from('profiles').select('*').eq('id', userId).maybeSingle(),
+    const [txRes, budRes, overrideRes, catRes, lineRes] = await Promise.all([
       admin
         .from('transactions')
         .select('*')
         .eq('user_id', userId)
         .is('deleted_at', null)
-        .gte('date', start)
-        .lte('date', end),
+        .gte('occurred_at', startAt)
+        .lt('occurred_at', endAt),
       admin
         .from('budgets')
         .select('*')
         .eq('user_id', userId)
-        .eq('month', month)
         .is('category_id', null)
-        .is('deleted_at', null)
-        .maybeSingle(),
+        .is('deleted_at', null),
+      admin.from('budget_overrides').select('*').eq('user_id', userId).is('deleted_at', null),
+      admin.from('categories').select('id, kind').eq('user_id', userId).is('deleted_at', null),
+      admin.from('transaction_lines').select('*').eq('user_id', userId).is('deleted_at', null),
     ]);
 
-    const profile = (profRes.data as Profile | null) ?? null;
-    const currency = profile?.currency ?? 'INR';
+    const currency = profile?.base_currency ?? 'INR';
     const txns = (txRes.data as Transaction[] | null) ?? [];
-    const overallBudget = (budRes.data as Budget | null) ?? null;
-
-    const todaySpent = txns
-      .filter((t) => t.date === today && t.kind === 'expense' && !t.parent_id)
-      .reduce((sum, t) => sum + t.amount, 0);
-
-    const flow = monthCashflow(txns, month);
-    const daysLeft = daysLeftInMonth(month, today);
+    const budgets = (budRes.data as Budget[] | null) ?? [];
+    const overrides = (overrideRes.data as import('../_shared/core/types.ts').BudgetOverride[] | null) ?? [];
+    const categories = (catRes.data as Category[] | null) ?? [];
+    const lines = linesByTxn((lineRes.data as import('../_shared/core/types.ts').TransactionLine[] | null) ?? []);
+    const expenseCategories = new Set(categories.filter((category) => category.kind === 'expense').map((category) => category.id));
+    const isExpenseCategory = (id: string | null) => !!id && expenseCategories.has(id);
+    let spent = 0;
+    let income = 0;
+    let todaySpent = 0;
+    for (const txn of txns) {
+      const date = localDateOf(txn.occurred_at, timezone);
+      const parts = spendParts(txn, lines.get(txn.id), isExpenseCategory);
+      const amountSpent = parts.reduce((sum, part) => sum + part.amount, 0);
+      spent += amountSpent;
+      if (date === today) todaySpent += amountSpent;
+      income += incomeOf(txn, isExpenseCategory);
+    }
+    const daysLeft = daysLeftIn(period, today);
+    const overallBudget = budgetFor(budgets, overrides, null, period);
     const safePerDay = overallBudget
-      ? safeToSpend(overallBudget.amount + overallBudget.rollover_amount, flow.expense, daysLeft)
-      : Math.max(0, Math.floor(flow.net / Math.max(1, daysLeft)));
+      ? safeToSpend({ limit: overallBudget.limit, spent, reserved: 0, plannedGoals: 0, daysLeft })
+      : Math.max(0, Math.floor((income - spent) / Math.max(1, daysLeft)));
     const inboxCount = txns.filter((t) => t.needs_review).length;
 
     const todayFmt = formatMoney(todaySpent, { currency });
-    const monthFmt = formatMoney(flow.expense, { currency });
+    const monthFmt = formatMoney(spent, { currency });
     const safeFmt = formatMoney(safePerDay, { currency });
     const sentence =
       overallBudget
@@ -405,9 +430,9 @@ export async function serveCapture(
       month,
       currency,
       today_spent: todaySpent,
-      month_spent: flow.expense,
-      month_income: flow.income,
-      month_net: flow.net,
+      month_spent: spent,
+      month_income: income,
+      month_net: income - spent,
       safe_to_spend_per_day: safePerDay,
       days_left: daysLeft,
       inbox_count: inboxCount,
@@ -476,7 +501,7 @@ export async function serveCapture(
             note: finalTarget.note,
           });
 
-    const currency = ctx.profile?.currency ?? 'INR';
+    const currency = ctx.profile?.base_currency ?? 'INR';
     const nowIso = now.toISOString();
 
     const row: Record<string, unknown> = {
@@ -485,18 +510,26 @@ export async function serveCapture(
       amount: finalTarget.amount,
       currency,
       fx_rate: 1,
-      native_amount: finalTarget.amount,
+      amount_base: finalTarget.amount,
       account_id: finalTarget.account_id,
       to_account_id: parsed.toAccountId,
+      to_amount: parsed.toAccountId ? finalTarget.amount : null,
       category_id: finalTarget.category_id,
+      payee_id: matchPayeeMemory(ctx.payees, finalTarget.payee ?? '').id ?? null,
       mode_id: finalTarget.mode_id,
-      date: explicitDate,
+      occurred_at: zonedToUtc(explicitDate, '12:00', ctx.profile?.timezone ?? 'UTC').toISOString(),
       payee: finalTarget.payee || 'Entry',
       note: finalTarget.note || '',
       tags: finalTarget.tags ?? [],
       source: 'shortcut',
+      status: 'cleared',
       needs_review: finalTarget.needs_review ?? true,
       exclude_from_budget: finalTarget.exclude_from_budget ?? false,
+      recurring_id: null,
+      goal_id: null,
+      group_id: null,
+      paid_by_person_id: null,
+      my_share: null,
       dedupe_key: key,
       meta: { via: 'shortcut' },
       created_at: nowIso,
@@ -571,8 +604,8 @@ export async function serveCapture(
     const memPayee = matchPayeeMemory(ctx.payees, rawMerchant);
 
     const initialPayee = memPayee?.name ?? rawMerchant;
-    const initialCategoryId = memPayee?.default_category_id ?? null;
-    const initialModeId = matchedMode?.id ?? memPayee?.default_mode_id ?? null;
+    const initialCategoryId = memPayee?.category_id ?? null;
+    const initialModeId = matchedMode?.id ?? memPayee?.mode_id ?? null;
 
     const ruleTarget = {
       kind: kind as 'expense' | 'income',
@@ -601,7 +634,7 @@ export async function serveCapture(
 
     const explicitDate =
       typeof payload.date === 'string' && isISODate(payload.date) ? (payload.date as ISODate) : today;
-    const currency = ctx.profile?.currency ?? 'INR';
+    const currency = ctx.profile?.base_currency ?? 'INR';
     const nowIso = now.toISOString();
 
     const meta: Record<string, unknown> = {
@@ -618,18 +651,26 @@ export async function serveCapture(
       amount: finalTarget.amount,
       currency,
       fx_rate: 1,
-      native_amount: finalTarget.amount,
+      amount_base: finalTarget.amount,
       account_id: finalTarget.account_id,
       to_account_id: null,
+      to_amount: null,
       category_id: finalTarget.category_id,
+      payee_id: matchPayeeMemory(ctx.payees, finalTarget.payee ?? '').id ?? null,
       mode_id: finalTarget.mode_id,
-      date: explicitDate,
+      occurred_at: zonedToUtc(explicitDate, '12:00', ctx.profile?.timezone ?? 'UTC').toISOString(),
       payee: finalTarget.payee || 'Entry',
       note: finalTarget.note || '',
       tags: finalTarget.tags ?? [],
       source: 'sms',
+      status: 'cleared',
       needs_review: finalTarget.needs_review ?? true,
       exclude_from_budget: finalTarget.exclude_from_budget ?? false,
+      recurring_id: null,
+      goal_id: null,
+      group_id: null,
+      paid_by_person_id: null,
+      my_share: null,
       dedupe_key: key,
       meta,
       created_at: nowIso,

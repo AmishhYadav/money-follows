@@ -281,6 +281,7 @@ describe('tick Wave I notification kinds & syncFxRates', () => {
         id: 'tx1',
         user_id: USER,
         deleted_at: null,
+        created_at: '2026-11-06T03:45:00Z',
         kind: 'expense',
         amount: 850_000,
         currency: 'INR',
@@ -323,6 +324,28 @@ describe('tick Wave I notification kinds & syncFxRates', () => {
     expect((await dueFor(makeCtx(db, '2026-12-01', 10 * 60, 2), [monthlyRecapKind])).map((d) => d.key)).toEqual([
       'monthly_recap:self:2026-11',
     ]);
+  });
+
+  it('finds recent captures even when their transaction date is older than the capture', async () => {
+    const db = new FakeDb();
+    db.tables.transactions = [
+      {
+        id: 'older-txn',
+        user_id: USER,
+        deleted_at: null,
+        created_at: '2026-11-06T03:45:00Z',
+        kind: 'expense',
+        amount: 24_000,
+        currency: 'INR',
+        payee: 'Cafe',
+        source: 'sms',
+        category_id: null,
+        occurred_at: '2026-11-04T08:30:00Z',
+      },
+    ];
+
+    const due = await dueFor(makeCtx(db, '2026-11-06', 10 * 60, 5), [capturesKind]);
+    expect(due.map((n) => n.key)).toEqual(['capture:older-txn:created']);
   });
 
   it('syncs FX rates from frankfurter.app once per day and skips when already present', async () => {

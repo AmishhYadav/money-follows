@@ -10,10 +10,11 @@ import { cleanPayee, fold } from './text.ts';
 
 export interface QuickTextContext {
   today?: ISODate;
-  accounts?: Pick<Account, 'id' | 'name' | 'kind' | 'institution' | 'last4' | 'is_default' | 'archived'>[];
-  categories?: Pick<Category, 'id' | 'name' | 'slug' | 'kind' | 'parent_id' | 'archived'>[];
-  modes?: Pick<PaymentMode, 'id' | 'name' | 'slug' | 'default_account_id' | 'archived'>[];
-  payees?: Pick<Payee, 'id' | 'name' | 'aliases' | 'default_category_id' | 'default_mode_id'>[];
+  defaultAccountId?: UUID | null;
+  accounts?: Pick<Account, 'id' | 'name' | 'type' | 'institution' | 'last4' | 'default_mode_id' | 'archived'>[];
+  categories?: Pick<Category, 'id' | 'name' | 'system_key' | 'kind' | 'parent_id' | 'archived'>[];
+  modes?: Pick<PaymentMode, 'id' | 'name' | 'key' | 'archived'>[];
+  payees?: Pick<Payee, 'id' | 'name' | 'aliases' | 'category_id' | 'mode_id'>[];
 }
 
 export interface ParsedQuickText {
@@ -93,12 +94,12 @@ const MODE_KEYWORDS: Record<string, string> = {
   debitcard: 'card',
   swipe: 'card',
   pos: 'card',
-  netbanking: 'netbanking',
+  netbanking: 'net_banking',
   neft: 'netbanking',
   imps: 'netbanking',
   rtgs: 'netbanking',
   wallet: 'wallet',
-  bank: 'bank',
+  bank: 'net_banking',
 };
 
 const KNOWN_BANKS = new Set([
@@ -334,9 +335,13 @@ export function parseQuickText(raw: string, ctx: QuickTextContext = {}): ParsedQ
   }
 
   if (ctx.modes && modeSlug) {
-    const matchedMode = ctx.modes.find(
-      (m) => !m.archived && (m.slug === modeSlug || fold(m.name) === modeSlug),
-    );
+    const aliases: Record<string, string[]> = {
+      card: ['debit_card', 'credit_card'],
+      netbanking: ['net_banking'],
+      bank: ['net_banking'],
+    };
+    const candidates = aliases[modeSlug] ?? [modeSlug];
+    const matchedMode = ctx.modes.find((m) => !m.archived && (candidates.includes(m.key) || fold(m.name) === modeSlug));
     if (matchedMode) modeId = matchedMode.id;
   }
 
@@ -379,15 +384,15 @@ export function parseQuickText(raw: string, ctx: QuickTextContext = {}): ParsedQ
   // Fallback account resolution from mode or default account
   if (!accountId && activeAccounts.length > 0) {
     if (modeSlug === 'cash') {
-      const cashAcct = activeAccounts.find((a) => a.kind === 'cash' || fold(a.name).includes('cash'));
+      const cashAcct = activeAccounts.find((a) => a.type === 'cash' || fold(a.name).includes('cash'));
       if (cashAcct) accountId = cashAcct.id;
     }
     if (!accountId && modeId && ctx.modes) {
-      const modeObj = ctx.modes.find((m) => m.id === modeId);
-      if (modeObj?.default_account_id) accountId = modeObj.default_account_id;
+      const account = activeAccounts.find((a) => a.default_mode_id === modeId);
+      if (account) accountId = account.id;
     }
     if (!accountId) {
-      const def = activeAccounts.find((a) => a.is_default) ?? activeAccounts[0];
+      const def = activeAccounts.find((a) => a.id === ctx.defaultAccountId) ?? activeAccounts[0];
       if (def) accountId = def.id;
     }
   }
@@ -430,8 +435,8 @@ export function parseQuickText(raw: string, ctx: QuickTextContext = {}): ParsedQ
     });
     if (matchedPayee) {
       payee = matchedPayee.name;
-      if (matchedPayee.default_category_id) categoryId = matchedPayee.default_category_id;
-      if (!modeId && matchedPayee.default_mode_id) modeId = matchedPayee.default_mode_id;
+      if (matchedPayee.category_id) categoryId = matchedPayee.category_id;
+      if (!modeId && matchedPayee.mode_id) modeId = matchedPayee.mode_id;
     }
   }
 
@@ -441,11 +446,11 @@ export function parseQuickText(raw: string, ctx: QuickTextContext = {}): ParsedQ
     const activeCats = ctx.categories.filter((c) => !c.archived && c.parent_id !== null);
     const matchedCat = activeCats.find((c) => {
       const cf = fold(c.name);
-      return cf === phraseFold || wordsFold.includes(cf) || c.slug === phraseFold;
+      return cf === phraseFold || wordsFold.includes(cf) || c.system_key === phraseFold;
     });
     if (matchedCat) {
       categoryId = matchedCat.id;
-      categoryHint = matchedCat.slug;
+      categoryHint = matchedCat.system_key;
       if (!kindExplicit && matchedCat.kind === 'income') {
         kind = 'income';
       }

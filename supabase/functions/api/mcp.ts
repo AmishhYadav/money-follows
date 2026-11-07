@@ -72,7 +72,16 @@ export function extractKey(req: Request): { raw: string | null; validConnectorKe
   const url = new URL(req.url);
   const parts = url.pathname.split('/').filter(Boolean);
   const idx = parts.lastIndexOf('mcp');
-  const fromPath = idx >= 0 && parts[idx + 1] ? decodeURIComponent(parts[idx + 1]) : null;
+  let fromPath: string | null = null;
+  if (idx >= 0 && parts[idx + 1]) {
+    try {
+      fromPath = decodeURIComponent(parts[idx + 1]);
+    } catch {
+      // A malformed percent escape is just an invalid key. It must not turn an auth
+      // failure into an unhandled exception from the endpoint.
+      fromPath = parts[idx + 1];
+    }
+  }
   const raw = fromPath || url.searchParams.get('key');
   if (!raw) return { raw: null, validConnectorKey: null };
   if (/^mfc_[A-Za-z0-9_-]{16,128}$/.test(raw)) {

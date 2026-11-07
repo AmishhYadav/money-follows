@@ -458,7 +458,7 @@ export const capturesKind: NotificationKind = async (ctx) => {
     .eq('user_id', ctx.userId)
     .is('deleted_at', null)
     .in('source', ['sms', 'shortcut'])
-    .gte('occurred_at', since);
+    .gte('created_at', since);
   if (error) throw error;
   const rows = (txns ?? []) as Transaction[];
   if (!rows.length) return [];

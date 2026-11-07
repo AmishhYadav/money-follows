@@ -25,7 +25,6 @@ import {
   listConnectors,
   openClaude,
   revokeConnectors,
-  savedConnectorUrl,
   type ConnectorRow,
 } from './data';
 import { Launchers } from './Launchers';
@@ -48,7 +47,7 @@ export function ClaudeScreen() {
   const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [freshUrl, setFreshUrl] = useState<string | null>(() => savedConnectorUrl());
+  const [freshUrl, setFreshUrl] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedCli, setCopiedCli] = useState(false);
   const [confirmAction, setConfirmAction] = useState<'replace' | 'revoke' | null>(null);
@@ -84,9 +83,14 @@ export function ClaudeScreen() {
     window.setTimeout(() => setCopiedUrl(false), 2000);
   };
 
-  const handleGenerate = async () => {
+  const handleGenerate = async (replaceCurrent = false) => {
     setBusy(true);
     try {
+      if (replaceCurrent) {
+        await revokeConnectors();
+        setFreshUrl(null);
+        setConnectors([]);
+      }
       const url = await createConnector();
       setFreshUrl(url);
       await load();
@@ -367,7 +371,7 @@ export function ClaudeScreen() {
                 {
                   label: 'Create new link',
                   tone: 'destructive',
-                  onSelect: () => void handleGenerate(),
+                  onSelect: () => void handleGenerate(true),
                 },
               ]
             : [
