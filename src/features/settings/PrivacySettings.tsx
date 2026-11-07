@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { patchProfile, useProfile } from '@/data/hooks';
+import { Lock } from '@phosphor-icons/react';
+import { useProfile } from '@/data/hooks';
+import { patchProfile } from '@/data/store';
 import {
   disablePasscode,
   enablePasscode,
@@ -16,8 +18,7 @@ import { setPrefs, usePrefs } from '@/lib/prefs';
 import { Amount } from '@/ui/Amount';
 import { Button } from '@/ui/Button';
 import { Segmented, Switch, TextField } from '@/ui/Controls';
-import { Icon } from '@/ui/icons';
-import { ListGroup, ListRow } from '@/ui/List';
+import { Row, Section } from '@/ui/List';
 import { Screen } from '@/ui/Screen';
 import { Sheet } from '@/ui/Sheet';
 import { toast } from '@/ui/Toast';
@@ -42,30 +43,30 @@ export function PrivacySettings() {
     void isBiometricAvailable().then(setBioSupported);
   }, []);
 
-  const hideInNotifs = profile.settings?.hide_amounts_in_notifications === true;
+  const hideInNotifs = profile?.settings?.hide_amounts_in_notifications === true;
 
   const onToggleHideAmounts = (next: boolean) => {
     setPrefs({ hideAmounts: next });
-    haptic('selection');
+    haptic('tick');
   };
 
   const onToggleHideInNotifs = (next: boolean) => {
     patchProfile({
       settings: {
-        ...profile.settings,
+        ...(profile?.settings ?? {}),
         hide_amounts_in_notifications: next,
       },
     });
-    haptic('selection');
+    haptic('tick');
   };
 
   const onToggleCover = (next: boolean) => {
     setCoverEnabled(next);
-    haptic('selection');
+    haptic('tick');
   };
 
   const openSetPin = () => {
-    haptic('light');
+    haptic('tick');
     setPin('');
     setConfirmPin('');
     setPinError(null);
@@ -75,12 +76,12 @@ export function PrivacySettings() {
   const onSavePin = async () => {
     if (!isValidPin(pin)) {
       setPinError('Enter a 4 to 6 digit numeric passcode.');
-      haptic('error');
+      haptic('warning');
       return;
     }
     if (pin !== confirmPin) {
       setPinError('Passcodes do not match.');
-      haptic('error');
+      haptic('warning');
       return;
     }
     setSavingPin(true);
@@ -88,10 +89,10 @@ export function PrivacySettings() {
       await enablePasscode(pin, relockMinutes);
       haptic('success');
       setPinSheetOpen(false);
-      toast.show({ title: 'App lock enabled', tone: 'ok' });
+      toast('App lock enabled');
     } catch (err) {
       setPinError(err instanceof Error ? err.message : 'Could not save passcode.');
-      haptic('error');
+      haptic('warning');
     } finally {
       setSavingPin(false);
     }
@@ -103,55 +104,54 @@ export function PrivacySettings() {
     } else {
       disablePasscode();
       haptic('warning');
-      toast.show({ title: 'App lock turned off', tone: 'info' });
+      toast('App lock turned off', { tone: 'info' });
     }
   };
 
   const onToggleBiometric = async (next: boolean) => {
     if (!lockEnabled) {
-      toast.show({ title: 'Set a passcode first', tone: 'warn' });
+      toast('Set a passcode first', { tone: 'error' });
       return;
     }
     if (!next) {
       setWebAuthnCredential(null);
-      haptic('selection');
-      toast.show({ title: 'Face ID / Touch ID turned off', tone: 'info' });
+      haptic('tick');
+      toast('Face ID / Touch ID turned off', { tone: 'info' });
       return;
     }
     try {
-      const credId = await registerBiometric(profile.display_name || 'Money Follows');
+      const credId = await registerBiometric(profile?.display_name || 'Money Follows');
       setWebAuthnCredential(credId);
       haptic('success');
-      toast.show({ title: 'Face ID / Touch ID enabled', tone: 'ok' });
+      toast('Face ID / Touch ID enabled');
     } catch (err) {
-      haptic('error');
-      toast.show({
-        title: err instanceof Error ? err.message : 'Could not enable biometrics',
-        tone: 'err',
+      haptic('warning');
+      toast(err instanceof Error ? err.message : 'Could not enable biometrics', {
+        tone: 'error',
       });
     }
   };
 
   return (
-    <Screen title="Privacy & app lock" back>
-      <ListGroup
-        header="Amount privacy"
+    <Screen title="Privacy & app lock" back="Settings" backTo="/settings">
+      <Section
+        title="Amount privacy"
         footer="Mask every rupee figure across screens, charts, share sheets and spoken labels with ₹••••. Double-tap any masked figure on Home to peek."
       >
-        <ListRow
+        <Row
           title="Hide amounts everywhere"
           subtitle="Masks balances, totals, charts and share text"
-          trailing={<Switch checked={hideAmounts} onChange={onToggleHideAmounts} label="Hide amounts everywhere" />}
+          accessory={<Switch checked={hideAmounts} onChange={onToggleHideAmounts} label="Hide amounts everywhere" />}
         />
-        <ListRow
+        <Row
           title="Preview"
           subtitle="How figures look right now"
-          trailing={<Amount value={482_500} size="headline" />}
+          accessory={<Amount value={482_500} size="title" />}
         />
-        <ListRow
+        <Row
           title="Hide amounts in notifications"
           subtitle="Keep figures off your lock screen (shows ₹••••)"
-          trailing={
+          accessory={
             <Switch
               checked={hideInNotifs}
               onChange={onToggleHideInNotifs}
@@ -159,38 +159,38 @@ export function PrivacySettings() {
             />
           }
         />
-        <ListRow
+        <Row
           title="Cover in app switcher"
           subtitle="Hide Money Follows when switching apps"
-          trailing={<Switch checked={coverEnabled} onChange={onToggleCover} label="Cover in app switcher" />}
+          accessory={<Switch checked={coverEnabled} onChange={onToggleCover} label="Cover in app switcher" />}
         />
-      </ListGroup>
+      </Section>
 
-      <ListGroup
-        header="App lock"
+      <Section
+        title="App lock"
         footer="Passcode is stored as a salted PBKDF2 hash on this device only. Signing out resets the device lock if you ever forget your passcode."
       >
-        <ListRow
+        <Row
           title="Passcode lock"
           subtitle={lockEnabled ? '4–6 digit PIN is active on this device' : 'Require a passcode when opening Money Follows'}
-          trailing={<Switch checked={lockEnabled} onChange={onTogglePasscode} label="Passcode lock" />}
+          accessory={<Switch checked={lockEnabled} onChange={onTogglePasscode} label="Passcode lock" />}
         />
         {lockEnabled && (
           <>
-            <ListRow
+            <Row
               title="Change passcode"
               subtitle="Set a new 4–6 digit passcode"
               chevron
               onClick={openSetPin}
             />
-            <ListRow
+            <Row
               title="Face ID / Touch ID"
               subtitle={
                 bioSupported
                   ? 'Unlock with your device platform authenticator'
                   : 'Use your device biometric authenticator when available'
               }
-              trailing={
+              accessory={
                 <Switch
                   checked={Boolean(webauthnId)}
                   onChange={(next) => void onToggleBiometric(next)}
@@ -198,14 +198,14 @@ export function PrivacySettings() {
                 />
               }
             />
-            <div style={{ padding: '12px 16px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <span className="field__label">Relock after backgrounding</span>
+            <div className="flex flex-col gap-2 px-4 py-3">
+              <span className="text-footnote font-medium text-ink-2">Relock after backgrounding</span>
               <Segmented<`${RelockMinutes}`>
                 label="Relock interval"
                 value={`${relockMinutes}`}
                 onChange={(v) => {
                   setRelockMinutes(Number(v) as RelockMinutes);
-                  haptic('selection');
+                  haptic('tick');
                 }}
                 options={[
                   { value: '0', label: 'Immediately' },
@@ -215,24 +215,24 @@ export function PrivacySettings() {
                 ]}
               />
             </div>
-            <ListRow
-              leading={<Icon name="lock" size={18} />}
+            <Row
+              icon={<Lock size={18} weight="fill" aria-hidden />}
               title="Lock Money Follows now"
               onClick={() => {
-                haptic('medium');
+                haptic('tick');
                 lockNow();
               }}
             />
           </>
         )}
-      </ListGroup>
+      </Section>
 
       <Sheet
         open={pinSheetOpen}
         onClose={() => setPinSheetOpen(false)}
         title={lockEnabled ? 'Change passcode' : 'Set passcode'}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div className="flex flex-col gap-4">
           <TextField
             label="New passcode (4–6 digits)"
             type="password"
@@ -254,7 +254,7 @@ export function PrivacySettings() {
             maxLength={6}
             placeholder="••••"
             value={confirmPin}
-            error={pinError ?? undefined}
+            error={pinError}
             onChange={(e) => {
               setPinError(null);
               setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 6));

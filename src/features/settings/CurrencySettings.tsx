@@ -1,22 +1,30 @@
 import { useState } from 'react';
-import { parseMoneyInput } from '@core/money';
-import type { Currency } from '@core/types';
-import { patchProfile, useProfile } from '@/data/hooks';
+import { Check } from '@phosphor-icons/react';
+import { parseAmount } from '@core/money.ts';
+import type { Currency } from '@core/types.ts';
+import { useBaseCurrency, useProfile } from '@/data/hooks';
+import { patchProfile } from '@/data/store';
 import { haptic } from '@/lib/haptics';
 import { Amount } from '@/ui/Amount';
 import { Button } from '@/ui/Button';
 import { Switch, TextField } from '@/ui/Controls';
-import { Icon } from '@/ui/icons';
-import { ListGroup, ListRow } from '@/ui/List';
+import { Row, Section } from '@/ui/List';
 import { Screen } from '@/ui/Screen';
 import { Sheet } from '@/ui/Sheet';
 import { toast } from '@/ui/Toast';
-import { COMMON_CURRENCIES, convertCurrencyMinor, getCachedFxRows, lookupFallbackRate, lookupFxRate, useFxRate } from './fx';
+import {
+  COMMON_CURRENCIES,
+  convertCurrencyMinor,
+  getCachedFxRows,
+  lookupFallbackRate,
+  lookupFxRate,
+  useFxRate,
+} from './fx';
 
 export function CurrencySettings() {
   const profile = useProfile();
-  const base = (profile.base_currency || 'INR').toUpperCase();
-  const travelCurrency = profile.settings?.travel_currency
+  const base = useBaseCurrency().toUpperCase();
+  const travelCurrency = profile?.settings?.travel_currency
     ? String(profile.settings.travel_currency).toUpperCase()
     : null;
 
@@ -27,52 +35,52 @@ export function CurrencySettings() {
   const [sampleInput, setSampleInput] = useState('100');
 
   const fx = useFxRate(sampleCurrency);
-  const sampleMinor = parseMoneyInput(sampleInput, sampleCurrency) ?? 0;
+  const sampleMinor = parseAmount(sampleInput, sampleCurrency) ?? 0;
   const convertedMinor =
     fx.rate && sampleMinor > 0 ? convertCurrencyMinor(sampleMinor, sampleCurrency, base, fx.rate) : 0;
 
   const onSelectCurrency = (code: Currency) => {
-    haptic('selection');
+    haptic('tick');
     if (pickerMode === 'base') {
       patchProfile({
         base_currency: code,
         settings: {
-          ...profile.settings,
+          ...(profile?.settings ?? {}),
           travel_currency: travelCurrency === code ? null : travelCurrency,
         },
       });
       if (sampleCurrency === code) {
         setSampleCurrency(code === 'USD' ? 'INR' : 'USD');
       }
-      toast.show({ title: `Base currency set to ${code}`, tone: 'ok' });
+      toast(`Base currency set to ${code}`);
     } else if (pickerMode === 'travel') {
       patchProfile({
         settings: {
-          ...profile.settings,
+          ...(profile?.settings ?? {}),
           travel_currency: code === base ? null : code,
         },
       });
       setSampleCurrency(code);
-      toast.show({ title: `Travel mode set to ${code}`, tone: 'ok' });
+      toast(`Travel mode set to ${code}`);
     }
     setPickerMode(null);
   };
 
   const onToggleTravel = (enabled: boolean) => {
-    haptic('selection');
+    haptic('tick');
     if (!enabled) {
       patchProfile({
         settings: {
-          ...profile.settings,
+          ...(profile?.settings ?? {}),
           travel_currency: null,
         },
       });
-      toast.show({ title: 'Travel mode turned off', tone: 'info' });
+      toast('Travel mode turned off', { tone: 'info' });
     } else {
       const next = base === 'USD' ? 'EUR' : 'USD';
       patchProfile({
         settings: {
-          ...profile.settings,
+          ...(profile?.settings ?? {}),
           travel_currency: next,
         },
       });
@@ -86,14 +94,15 @@ export function CurrencySettings() {
   return (
     <Screen
       title="Currency & travel"
-      back
-      action={
+      back="Settings"
+      backTo="/settings"
+      trailing={
         <Button
-          variant="ghost"
+          variant="plain"
           size="sm"
           loading={fx.loading}
           onClick={() => {
-            haptic('light');
+            haptic('tick');
             void fx.refresh();
           }}
         >
@@ -101,34 +110,34 @@ export function CurrencySettings() {
         </Button>
       }
     >
-      <ListGroup
-        header="Base currency"
+      <Section
+        title="Base currency"
         footer="Every budget, net-worth total and report is kept in your base currency. Foreign entries store both their original currency and converted base amount."
       >
-        <ListRow
+        <Row
           title="Base currency"
           subtitle={COMMON_CURRENCIES.find((c) => c.code === base)?.name ?? base}
-          value={base}
+          detail={base}
           chevron
           onClick={() => {
-            haptic('light');
+            haptic('tick');
             setPickerMode('base');
           }}
         />
-      </ListGroup>
+      </Section>
 
-      <ListGroup
-        header="Travel mode"
+      <Section
+        title="Travel mode"
         footer="While travelling, Quick Add starts in your travel currency and fills the latest FX rate automatically."
       >
-        <ListRow
+        <Row
           title="Travel mode"
           subtitle={
             travelCurrency
               ? `Quick Add starts in ${travelCurrency}`
               : 'Start Quick Add in another currency while abroad'
           }
-          trailing={
+          accessory={
             <Switch
               checked={Boolean(travelCurrency && travelCurrency !== base)}
               onChange={onToggleTravel}
@@ -137,45 +146,36 @@ export function CurrencySettings() {
           }
         />
         {travelCurrency && travelCurrency !== base && (
-          <ListRow
+          <Row
             title="Travel currency"
             subtitle={COMMON_CURRENCIES.find((c) => c.code === travelCurrency)?.name ?? travelCurrency}
-            value={travelCurrency}
+            detail={travelCurrency}
             chevron
             onClick={() => {
-              haptic('light');
+              haptic('tick');
               setPickerMode('travel');
             }}
           />
         )}
-      </ListGroup>
+      </Section>
 
-      <ListGroup
-        header="FX calculator"
+      <Section
+        title="FX calculator"
         footer={
           fx.day
             ? `Rate from ${fx.day} (${fx.source === 'table' ? 'ECB / Frankfurter' : 'recent entry'})`
             : 'Reference rate (refreshes nightly from frankfurter.app)'
         }
       >
-        <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: '110px 1fr', gap: 10 }}>
-            <label style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <span className="field__label">Currency</span>
+        <div className="flex flex-col gap-3 px-4 py-3.5">
+          <div className="grid grid-cols-[112px_1fr] gap-2.5">
+            <label className="flex flex-col gap-1.5">
+              <span className="px-1 text-footnote font-medium text-ink-2">Currency</span>
               <select
                 aria-label="Converter currency"
                 value={sampleCurrency}
                 onChange={(e) => setSampleCurrency(e.target.value)}
-                style={{
-                  minHeight: 44,
-                  borderRadius: 10,
-                  border: '1px solid var(--sep)',
-                  background: 'var(--fill-tertiary)',
-                  color: 'var(--text-primary)',
-                  padding: '0 10px',
-                  fontSize: 'var(--text-body)',
-                  fontWeight: 600,
-                }}
+                className="h-12 rounded-[14px] bg-surface px-3 text-body font-semibold text-ink shadow-[inset_0_0_0_1px_var(--color-line-strong)] outline-none"
               >
                 {COMMON_CURRENCIES.filter((c) => c.code !== base).map((c) => (
                   <option key={c.code} value={c.code}>
@@ -191,61 +191,52 @@ export function CurrencySettings() {
               onChange={(e) => setSampleInput(e.target.value)}
             />
           </div>
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'baseline',
-              padding: '10px 12px',
-              borderRadius: 12,
-              background: 'var(--fill-tertiary)',
-            }}
-          >
-            <span style={{ fontSize: 'var(--text-footnote)', color: 'var(--text-secondary)' }}>
+          <div className="flex items-baseline justify-between rounded-xl bg-surface-2 px-3 py-2.5">
+            <span className="text-footnote text-ink-2">
               1 {sampleCurrency} = {fx.rate ?? '—'} {base}
             </span>
-            <Amount value={convertedMinor} currency={base} size="headline" />
+            <Amount value={convertedMinor} currency={base} size="title" />
           </div>
         </div>
-      </ListGroup>
+      </Section>
 
-      <ListGroup header={`Reference rates (in ${base})`}>
+      <Section title={`Reference rates (in ${base})`}>
         {COMMON_CURRENCIES.filter((c) => c.code !== base).map((c) => {
           const hit = lookupFxRate(cachedRows, c.code, base);
           const rate = hit?.rate ?? lookupFallbackRate(c.code, base) ?? 1;
           const oneUnitMinor = convertCurrencyMinor(100, c.code, base, rate);
           return (
-            <ListRow
+            <Row
               key={c.code}
               title={`${c.code} · ${c.name}`}
               subtitle={hit?.day ? `Updated ${hit.day}` : 'Reference rate'}
-              trailing={<Amount value={oneUnitMinor} currency={base} />}
+              accessory={<Amount value={oneUnitMinor} currency={base} />}
               onClick={() => {
-                haptic('selection');
+                haptic('tick');
                 setSampleCurrency(c.code);
               }}
             />
           );
         })}
-      </ListGroup>
+      </Section>
 
       <Sheet
         open={pickerMode !== null}
         onClose={() => setPickerMode(null)}
         title={pickerMode === 'base' ? 'Choose base currency' : 'Choose travel currency'}
       >
-        <ListGroup>
+        <Section>
           {COMMON_CURRENCIES.filter((c) => (pickerMode === 'travel' ? c.code !== base : true)).map((c) => {
             const selected = pickerMode === 'base' ? c.code === base : c.code === travelCurrency;
             return (
-              <ListRow
+              <Row
                 key={c.code}
                 title={`${c.code} — ${c.name}`}
                 subtitle={`Symbol: ${c.symbol}`}
-                trailing={
+                accessory={
                   selected ? (
-                    <span style={{ color: 'var(--brand)', display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 600 }}>
-                      <Icon name="check" size={18} />
+                    <span className="inline-flex items-center gap-1 text-subhead font-semibold text-tint">
+                      <Check size={16} weight="bold" aria-hidden />
                       <span>Selected</span>
                     </span>
                   ) : null
@@ -254,7 +245,7 @@ export function CurrencySettings() {
               />
             );
           })}
-        </ListGroup>
+        </Section>
       </Sheet>
     </Screen>
   );

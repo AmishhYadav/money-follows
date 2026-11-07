@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react';
-import { useAuthStore } from '@/data/auth';
-import { SYNCED_TABLES, useDataStore } from '@/data/store';
-import { API_URL } from '@/data/supabase';
+import { DownloadSimple, Trash, UploadSimple, WarningCircle } from '@phosphor-icons/react';
+import { API_URL } from '@/config';
+import { emptyRows, patchProfile, TABLES, useDB, type DBState } from '@/data/store';
+import { supabase } from '@/data/supabase';
 import { haptic } from '@/lib/haptics';
 import { useGo } from '@/lib/nav';
 import { Button } from '@/ui/Button';
 import { TextField } from '@/ui/Controls';
-import { Icon } from '@/ui/icons';
-import { ListGroup, ListRow } from '@/ui/List';
+import { Row, Section } from '@/ui/List';
 import { Screen } from '@/ui/Screen';
 import { Sheet } from '@/ui/Sheet';
 import { toast } from '@/ui/Toast';
@@ -24,19 +24,23 @@ export interface DataCounts {
   totalLive: number;
 }
 
-export function computeDataCounts(state: ReturnType<typeof useDataStore.getState>): DataCounts {
-  const live = <T extends { deleted_at: string | null }>(rows: T[]) => rows.filter((r) => !r.deleted_at).length;
-  const transactions = live(state.transactions);
-  const accounts = live(state.accounts);
-  const categories = live(state.categories);
-  const peopleAndGroups = live(state.people) + live(state.groups) + live(state.settlements);
-  const planning = live(state.budgets) + live(state.goals) + live(state.recurrings) + live(state.loans);
-  const rulesAndTemplates = live(state.rules) + live(state.templates);
-  const receipts = live(state.attachments);
+export function computeDataCounts(state: Pick<DBState, 'rows'>): DataCounts {
+  const rows = state.rows;
+  const liveCount = (table: keyof DBState['rows']) =>
+    Object.values(rows[table] ?? {}).filter((r: { deleted_at?: string | null }) => !r.deleted_at).length;
+
+  const transactions = liveCount('transactions');
+  const accounts = liveCount('accounts');
+  const categories = liveCount('categories');
+  const peopleAndGroups = liveCount('people') + liveCount('groups') + liveCount('settlements');
+  const planning =
+    liveCount('budgets') + liveCount('goals') + liveCount('recurrings') + liveCount('loans');
+  const rulesAndTemplates = liveCount('rules') + liveCount('templates');
+  const receipts = liveCount('attachments');
 
   let recentlyDeleted = 0;
-  for (const t of SYNCED_TABLES) {
-    for (const r of state[t]) {
+  for (const t of TABLES) {
+    for (const r of Object.values(rows[t] ?? {}) as Array<{ deleted_at?: string | null }>) {
       if (r.deleted_at) recentlyDeleted++;
     }
   }
@@ -57,10 +61,9 @@ export function computeDataCounts(state: ReturnType<typeof useDataStore.getState
 
 export function DataSettings() {
   const go = useGo();
-  const storeState = useDataStore();
-  const session = useAuthStore((s) => s.session);
+  const rows = useDB((s) => s.rows);
 
-  const counts = useMemo(() => computeDataCounts(storeState), [storeState]);
+  const counts = useMemo(() => computeDataCounts({ rows }), [rows]);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirmText, setConfirmText] = useState('');
@@ -74,11 +77,13 @@ export function DataSettings() {
     setDeleting(true);
     setDeleteError(null);
     try {
-      if (session?.access_token && API_URL) {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData.session?.access_token;
+      if (token && API_URL) {
         const res = await fetch(`${API_URL}/account`, {
           method: 'DELETE',
           headers: {
-            Authorization: `Bearer ${session.access_token}`,
+            Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ confirm: 'DELETE', scope: 'data' }),
@@ -89,19 +94,31 @@ export function DataSettings() {
         }
       }
 
-      const store = useDataStore.getState();
-      store.clearAll();
-      store.ensureLocalDefaults();
-      if (store.profile) {
-        store.setProfile({ ...store.profile, onboarded_at: null });
-      }
+      useDB.setState((s) => ({
+        rows: emptyRows(),
+        outbox: [],
+        profile: s.profile
+          ? {
+              ...s.profile,
+              base_currency: 'INR',
+              number_format: 'indian',
+              month_start_day: 1,
+              week_start: 1,
+              upi_id: null,
+              upi_name: null,
+              settings: {},
+              onboarded_at: null,
+            }
+          : null,
+      }));
+      patchProfile({ onboarded_at: null });
       haptic('warning');
       setDeleteOpen(false);
       setConfirmText('');
-      toast.show({ title: 'All data deleted', tone: 'info' });
+      toast('All data deleted', { tone: 'info' });
       go('/');
     } catch (err) {
-      haptic('error');
+      haptic('warning');
       setDeleteError(err instanceof Error ? err.message : 'Could not delete data.');
     } finally {
       setDeleting(false);
@@ -109,59 +126,47 @@ export function DataSettings() {
   };
 
   return (
-    <Screen title="Data & storage" back>
-      <ListGroup header="Import, export & trash">
-        <ListRow
-          leading={<Icon name="upload" size={18} />}
+    <Screen title="Data & storage" back="Settings" backTo="/settings">
+      <Section title="Import, export & trash">
+        <Row
+          icon={<UploadSimple size={18} weight="bold" aria-hidden />}
           title="Import CSV"
           subtitle="Bring in bank statements or spreadsheets"
-          chevron
-          onClick={() => {
-            haptic('light');
-            go('/settings/import');
-          }}
+          to="/settings/import"
         />
-        <ListRow
-          leading={<Icon name="download" size={18} />}
+        <Row
+          icon={<DownloadSimple size={18} weight="bold" aria-hidden />}
           title="Export backup"
           subtitle="Download CSV or full JSON backup"
-          chevron
-          onClick={() => {
-            haptic('light');
-            go('/settings/export');
-          }}
+          to="/settings/export"
         />
-        <ListRow
-          leading={<Icon name="trash" size={18} />}
+        <Row
+          icon={<Trash size={18} weight="fill" aria-hidden />}
           title="Recently deleted"
           subtitle="Items are kept for 30 days before permanent removal"
-          value={counts.recentlyDeleted ? `${counts.recentlyDeleted}` : 'Empty'}
-          chevron
-          onClick={() => {
-            haptic('light');
-            go('/deleted');
-          }}
+          detail={counts.recentlyDeleted ? `${counts.recentlyDeleted}` : 'Empty'}
+          to="/deleted"
         />
-      </ListGroup>
+      </Section>
 
-      <ListGroup header="On this ledger">
-        <ListRow title="Transactions" value={String(counts.transactions)} />
-        <ListRow title="Accounts" value={String(counts.accounts)} />
-        <ListRow title="Categories" value={String(counts.categories)} />
-        <ListRow title="People, groups & settlements" value={String(counts.peopleAndGroups)} />
-        <ListRow title="Budgets, goals, bills & loans" value={String(counts.planning)} />
-        <ListRow title="Rules & templates" value={String(counts.rulesAndTemplates)} />
-        <ListRow title="Receipts & attachments" value={String(counts.receipts)} />
-      </ListGroup>
+      <Section title="On this ledger">
+        <Row title="Transactions" detail={String(counts.transactions)} />
+        <Row title="Accounts" detail={String(counts.accounts)} />
+        <Row title="Categories" detail={String(counts.categories)} />
+        <Row title="People, groups & settlements" detail={String(counts.peopleAndGroups)} />
+        <Row title="Budgets, goals, bills & loans" detail={String(counts.planning)} />
+        <Row title="Rules & templates" detail={String(counts.rulesAndTemplates)} />
+        <Row title="Receipts & attachments" detail={String(counts.receipts)} />
+      </Section>
 
-      <ListGroup
-        header="Reset"
+      <Section
+        title="Reset"
         footer="Deletes every transaction, account, category, budget, goal, person, rule and receipt, then starts fresh from Setup. Your login stays active."
       >
-        <ListRow
-          leading={<Icon name="trash" size={18} />}
+        <Row
+          icon={<Trash size={18} weight="fill" aria-hidden />}
           title="Delete all data…"
-          destructive
+          tone="destructive"
           onClick={() => {
             haptic('warning');
             setConfirmText('');
@@ -169,7 +174,7 @@ export function DataSettings() {
             setDeleteOpen(true);
           }}
         />
-      </ListGroup>
+      </Section>
 
       <Sheet
         open={deleteOpen}
@@ -178,21 +183,12 @@ export function DataSettings() {
         }}
         title="Delete all data"
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div className="flex flex-col gap-4">
           <div
             role="alert"
-            style={{
-              padding: '12px 14px',
-              borderRadius: 12,
-              background: 'var(--Status-Over-bg, var(--fill-tertiary))',
-              color: 'var(--Status-Over-text, var(--red))',
-              fontSize: 'var(--text-footnote)',
-              display: 'flex',
-              gap: 10,
-              alignItems: 'flex-start',
-            }}
+            className="flex items-start gap-2.5 rounded-xl bg-bad-soft px-3.5 py-3 text-footnote text-bad"
           >
-            <Icon name="warning" size={18} />
+            <WarningCircle size={18} weight="fill" className="mt-0.5 shrink-0" aria-hidden />
             <div>
               <strong>Permanent reset.</strong> This permanently deletes{' '}
               <strong>{counts.transactions}</strong> transactions,{' '}
@@ -210,7 +206,7 @@ export function DataSettings() {
             autoCapitalize="characters"
             autoComplete="off"
             value={confirmText}
-            error={deleteError ?? undefined}
+            error={deleteError}
             onChange={(e) => {
               setDeleteError(null);
               setConfirmText(e.target.value);

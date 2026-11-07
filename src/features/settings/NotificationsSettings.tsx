@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
-import { DEFAULT_LOW_BALANCE } from '@core/notifications';
-import { parseMoneyInput, toMajorString } from '@core/money';
-import type { NotifyKind } from '@core/types';
-import { patchProfile, useProfile } from '@/data/hooks';
+import { Bell, CheckCircle, WarningCircle } from '@phosphor-icons/react';
+import { DEFAULT_LOW_BALANCE } from '@core/notifications.ts';
+import { parseAmount, toMajor } from '@core/money.ts';
+import type { NotifyKind } from '@core/types.ts';
+import { useBaseCurrency, useProfile } from '@/data/hooks';
+import { patchProfile } from '@/data/store';
 import { haptic } from '@/lib/haptics';
 import { disablePush, enablePush, type PushState, pushState, sendTestPush } from '@/lib/push';
 import { Amount } from '@/ui/Amount';
 import { Button } from '@/ui/Button';
-import { Switch, TextField } from '@/ui/Controls';
-import { Icon } from '@/ui/icons';
-import { ListGroup, ListRow } from '@/ui/List';
+import { PickerInput, Switch, TextField } from '@/ui/Controls';
+import { Row, Section } from '@/ui/List';
 import { Screen } from '@/ui/Screen';
 import { Sheet } from '@/ui/Sheet';
 import { toast } from '@/ui/Toast';
@@ -79,10 +80,11 @@ const NOTIFY_ITEMS: Array<{ kind: NotifyKind; title: string; subtitle: string; g
 
 export function NotificationsSettings() {
   const profile = useProfile();
-  const settings = profile.settings ?? {};
+  const baseCurrency = useBaseCurrency();
+  const settings = profile?.settings ?? {};
   const notifyMap = (settings.notify ?? {}) as Partial<Record<NotifyKind, boolean>>;
 
-  const [state, setState] = useState<PushState>('unsubscribed');
+  const [state, setState] = useState<PushState>('off');
   const [busyPush, setBusyPush] = useState(false);
   const [testingPush, setTestingPush] = useState(false);
   const [thresholdSheet, setThresholdSheet] = useState(false);
@@ -92,7 +94,7 @@ export function NotificationsSettings() {
       ? settings.low_balance_threshold
       : DEFAULT_LOW_BALANCE;
   const [thresholdInput, setThresholdInput] = useState(() =>
-    toMajorString(rawThreshold, profile.base_currency),
+    String(toMajor(rawThreshold, baseCurrency)),
   );
 
   const refreshPushState = useCallback(async () => {
@@ -109,19 +111,25 @@ export function NotificationsSettings() {
     try {
       if (next) {
         const res = await enablePush();
-        if (res.ok) {
+        setState(res);
+        if (res === 'on') {
           haptic('success');
-          toast.show({ title: 'Notifications enabled on this device', tone: 'ok' });
+          toast('Notifications enabled on this device');
         } else {
-          haptic('error');
-          toast.show({ title: res.reason, tone: 'err' });
+          haptic('warning');
+          toast(
+            res === 'denied'
+              ? 'Permission is blocked in browser settings.'
+              : 'Could not enable notifications.',
+            { tone: 'error' },
+          );
         }
       } else {
         await disablePush();
-        haptic('selection');
-        toast.show({ title: 'Notifications turned off for this device', tone: 'info' });
+        haptic('tick');
+        toast('Notifications turned off for this device', { tone: 'info' });
+        await refreshPushState();
       }
-      await refreshPushState();
     } finally {
       setBusyPush(false);
     }
@@ -130,14 +138,9 @@ export function NotificationsSettings() {
   const onSendTest = async () => {
     setTestingPush(true);
     try {
-      const err = await sendTestPush();
-      if (!err) {
-        haptic('success');
-        toast.show({ title: 'Test notification sent', tone: 'ok' });
-      } else {
-        haptic('error');
-        toast.show({ title: err, tone: 'err' });
-      }
+      const msg = await sendTestPush();
+      haptic('success');
+      toast(msg, { tone: msg.startsWith('Sent') ? 'default' : 'info' });
     } finally {
       setTestingPush(false);
     }
@@ -153,7 +156,7 @@ export function NotificationsSettings() {
   };
 
   const onToggleKind = (kind: NotifyKind, enabled: boolean) => {
-    haptic('selection');
+    haptic('tick');
     patchSettings({
       notify: {
         ...notifyMap,
@@ -169,135 +172,123 @@ export function NotificationsSettings() {
   const quietEnd = typeof settings.quiet_end === 'string' ? settings.quiet_end : '08:00';
 
   const saveThreshold = () => {
-    const parsed = parseMoneyInput(thresholdInput, profile.base_currency);
+    const parsed = parseAmount(thresholdInput, baseCurrency);
     if (parsed === null || parsed < 0) {
-      haptic('error');
-      toast.show({ title: 'Enter a valid amount', tone: 'err' });
+      haptic('warning');
+      toast('Enter a valid amount', { tone: 'error' });
       return;
     }
     patchSettings({ low_balance_threshold: parsed });
     haptic('success');
     setThresholdSheet(false);
-    toast.show({ title: 'Low-balance mark updated', tone: 'ok' });
+    toast('Low-balance mark updated');
   };
 
-  const statusMeta: Record<PushState, { word: string; sub: string; icon: 'check' | 'warning' | 'bell' }> = {
-    subscribed: {
+  const statusMeta: Record<PushState, { word: string; sub: string; warn?: boolean }> = {
+    on: {
       word: 'Subscribed',
       sub: 'This device receives Web Push alerts.',
-      icon: 'check',
     },
-    unsubscribed: {
+    off: {
       word: 'Off',
       sub: 'Turn on Web Push to receive reminders on this device.',
-      icon: 'bell',
     },
     denied: {
       word: 'Blocked',
       sub: 'Permission is blocked in browser settings for this site.',
-      icon: 'warning',
+      warn: true,
     },
     'needs-install': {
       word: 'Install first',
       sub: 'On iPhone / iPad, tap Share → Add to Home Screen first to enable Web Push.',
-      icon: 'warning',
+      warn: true,
     },
     unsupported: {
       word: 'Unsupported',
       sub: 'Web Push is not supported in this browser.',
-      icon: 'warning',
+      warn: true,
     },
   };
 
   const currentMeta = statusMeta[state];
 
   return (
-    <Screen title="Notifications" back>
-      <ListGroup header="This device" footer={currentMeta.sub}>
-        <ListRow
-          leading={<Icon name={currentMeta.icon} size={18} />}
+    <Screen title="Notifications" back="Settings" backTo="/settings">
+      <Section title="This device" footer={currentMeta.sub}>
+        <Row
+          icon={
+            currentMeta.warn ? (
+              <WarningCircle size={18} weight="fill" aria-hidden />
+            ) : state === 'on' ? (
+              <CheckCircle size={18} weight="fill" aria-hidden />
+            ) : (
+              <Bell size={18} weight="fill" aria-hidden />
+            )
+          }
           title="Push notifications"
           subtitle={`Status: ${currentMeta.word}`}
-          trailing={
+          accessory={
             <Switch
-              checked={state === 'subscribed'}
+              checked={state === 'on'}
               disabled={busyPush || state === 'unsupported' || state === 'denied' || state === 'needs-install'}
               onChange={(next) => void onToggleDevicePush(next)}
               label="Push notifications on this device"
             />
           }
         />
-        {state === 'subscribed' && (
-          <ListRow
+        {state === 'on' && (
+          <Row
             title="Send a test notification"
             subtitle="Check that push reaches your lock screen"
-            trailing={
-              <Button variant="secondary" size="sm" loading={testingPush} onClick={() => void onSendTest()}>
+            accessory={
+              <Button variant="gray" size="sm" loading={testingPush} onClick={() => void onSendTest()}>
                 Send test
               </Button>
             }
           />
         )}
-      </ListGroup>
+      </Section>
 
-      <ListGroup
-        header="Schedule & quiet hours"
+      <Section
+        title="Schedule & quiet hours"
         footer="Times use your profile timezone. Nothing goes out during quiet hours."
       >
-        <ListRow
+        <Row
           title="Morning reminder time"
           subtitle="Bills, trials, goals, card due & digests"
-          trailing={
-            <input
+          accessory={
+            <PickerInput
               type="time"
               aria-label="Morning reminder time"
               value={reminderTime}
               onChange={(e) => {
                 if (e.target.value) patchSettings({ reminder_time: e.target.value });
               }}
-              style={{
-                border: '1px solid var(--sep)',
-                borderRadius: 8,
-                padding: '6px 10px',
-                background: 'var(--fill-tertiary)',
-                color: 'var(--text-primary)',
-                fontSize: 'var(--text-body)',
-                fontVariantNumeric: 'tabular-nums',
-              }}
             />
           }
         />
-        <ListRow
+        <Row
           title="Evening nudge time"
           subtitle="When to ask if you logged today"
-          trailing={
-            <input
+          accessory={
+            <PickerInput
               type="time"
               aria-label="Evening nudge time"
               value={nudgeTime}
               onChange={(e) => {
                 if (e.target.value) patchSettings({ daily_nudge_time: e.target.value });
               }}
-              style={{
-                border: '1px solid var(--sep)',
-                borderRadius: 8,
-                padding: '6px 10px',
-                background: 'var(--fill-tertiary)',
-                color: 'var(--text-primary)',
-                fontSize: 'var(--text-body)',
-                fontVariantNumeric: 'tabular-nums',
-              }}
             />
           }
         />
-        <ListRow
+        <Row
           title="Quiet hours"
           subtitle={quietEnabled ? `${quietStart} – ${quietEnd}` : 'Silence notifications overnight'}
-          trailing={
+          accessory={
             <Switch
               checked={quietEnabled}
               onChange={(next) => {
-                haptic('selection');
+                haptic('tick');
                 patchSettings({
                   quiet_hours: next,
                   quiet_start: quietStart,
@@ -310,77 +301,59 @@ export function NotificationsSettings() {
         />
         {quietEnabled && (
           <>
-            <ListRow
+            <Row
               title="Quiet starts"
-              trailing={
-                <input
+              accessory={
+                <PickerInput
                   type="time"
                   aria-label="Quiet hours start"
                   value={quietStart}
                   onChange={(e) => {
                     if (e.target.value) patchSettings({ quiet_start: e.target.value });
                   }}
-                  style={{
-                    border: '1px solid var(--sep)',
-                    borderRadius: 8,
-                    padding: '6px 10px',
-                    background: 'var(--fill-tertiary)',
-                    color: 'var(--text-primary)',
-                    fontSize: 'var(--text-body)',
-                    fontVariantNumeric: 'tabular-nums',
-                  }}
                 />
               }
             />
-            <ListRow
+            <Row
               title="Quiet ends"
-              trailing={
-                <input
+              accessory={
+                <PickerInput
                   type="time"
                   aria-label="Quiet hours end"
                   value={quietEnd}
                   onChange={(e) => {
                     if (e.target.value) patchSettings({ quiet_end: e.target.value });
                   }}
-                  style={{
-                    border: '1px solid var(--sep)',
-                    borderRadius: 8,
-                    padding: '6px 10px',
-                    background: 'var(--fill-tertiary)',
-                    color: 'var(--text-primary)',
-                    fontSize: 'var(--text-body)',
-                    fontVariantNumeric: 'tabular-nums',
-                  }}
                 />
               }
             />
           </>
         )}
-      </ListGroup>
+      </Section>
 
-      <ListGroup header="Thresholds">
-        <ListRow
+      <Section title="Thresholds">
+        <Row
           title="Low-balance mark"
           subtitle="Alert when a spending account drops below this figure"
-          trailing={<Amount value={rawThreshold} />}
+          accessory={<Amount value={rawThreshold} />}
           chevron
           onClick={() => {
-            haptic('light');
-            setThresholdInput(toMajorString(rawThreshold, profile.base_currency));
+            haptic('tick');
+            setThresholdInput(String(toMajor(rawThreshold, baseCurrency)));
             setThresholdSheet(true);
           }}
         />
-      </ListGroup>
+      </Section>
 
-      <ListGroup header="Alerts & reminders">
+      <Section title="Alerts & reminders">
         {NOTIFY_ITEMS.filter((i) => i.group === 'due').map((item) => {
           const checked = notifyMap[item.kind] !== false;
           return (
-            <ListRow
+            <Row
               key={item.kind}
               title={item.title}
               subtitle={item.subtitle}
-              trailing={
+              accessory={
                 <Switch
                   checked={checked}
                   onChange={(next) => onToggleKind(item.kind, next)}
@@ -390,17 +363,17 @@ export function NotificationsSettings() {
             />
           );
         })}
-      </ListGroup>
+      </Section>
 
-      <ListGroup header="Nudges & recaps">
+      <Section title="Nudges & recaps">
         {NOTIFY_ITEMS.filter((i) => i.group === 'digest').map((item) => {
           const checked = notifyMap[item.kind] !== false;
           return (
-            <ListRow
+            <Row
               key={item.kind}
               title={item.title}
               subtitle={item.subtitle}
-              trailing={
+              accessory={
                 <Switch
                   checked={checked}
                   onChange={(next) => onToggleKind(item.kind, next)}
@@ -410,21 +383,21 @@ export function NotificationsSettings() {
             />
           );
         })}
-      </ListGroup>
+      </Section>
 
       <Sheet
         open={thresholdSheet}
         onClose={() => setThresholdSheet(false)}
         title="Low-balance mark"
-        action={
-          <Button variant="ghost" size="sm" onClick={saveThreshold}>
+        trailing={
+          <Button variant="plain" size="sm" onClick={saveThreshold}>
             Save
           </Button>
         }
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div className="flex flex-col gap-4">
           <TextField
-            label={`Threshold (${profile.base_currency})`}
+            label={`Threshold (${baseCurrency})`}
             inputMode="decimal"
             value={thresholdInput}
             onChange={(e) => setThresholdInput(e.target.value)}
