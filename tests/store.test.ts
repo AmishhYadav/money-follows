@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { applyOutbox, emptyRows, markSending, patch, purge, remove, restore, useDB } from '@/data/store';
+import { applyOutbox, emptyRows, markSending, patch, purge, putAll, putMany, remove, restore, useDB } from '@/data/store';
 import type { Share, Transaction, TransactionLine } from '@core/types.ts';
 import { __test } from '@/data/sync';
 
@@ -41,6 +41,49 @@ describe('outbox', () => {
     expect(outbox).toHaveLength(2);
     expect(outbox[1]).toMatchObject({ patch: { note: 'second' } });
   });
+
+  it('attaches updated_at timestamp to enqueued upsert operations in putAll and putMany', () => {
+    const newTx1 = txn('t1', { note: 'Bulk 1' });
+    const newTx2 = txn('t2', { note: 'Bulk 2' });
+    delete (newTx1 as unknown as Record<string, unknown>).updated_at;
+    delete (newTx2 as unknown as Record<string, unknown>).updated_at;
+
+    putAll([['transactions', newTx1], ['transactions', newTx2]]);
+    const { outbox, rows } = useDB.getState();
+    const op1 = outbox.find((o) => o.rowId === 't1');
+    const op2 = outbox.find((o) => o.rowId === 't2');
+    expect(op1).toBeDefined();
+    expect(op2).toBeDefined();
+    if (op1 && op1.kind === 'upsert' && op2 && op2.kind === 'upsert') {
+      expect(op1.row).toHaveProperty('updated_at');
+      expect(op2.row).toHaveProperty('updated_at');
+      expect(op1.row.updated_at).toBe(rows.transactions.t1.updated_at);
+    } else {
+      expect.fail('Expected upsert operations');
+    }
+
+    // Verify putMany behaves consistently
+    const newTx3 = txn('t3', { note: 'Many 3' });
+    putMany('transactions', [newTx3]);
+    const op3 = useDB.getState().outbox.find((o) => o.rowId === 't3');
+    if (op3 && op3.kind === 'upsert') {
+      expect(op3.row).toHaveProperty('updated_at');
+    } else {
+      expect.fail('Expected upsert operation for op3');
+    }
+  });
+
+  it('preserves updated_at during applyOutbox replay for putAll rows', () => {
+    const newTx = txn('replayed_txn', { note: 'Needs timestamp' });
+    delete (newTx as unknown as Record<string, unknown>).updated_at;
+    putAll([['transactions', newTx]]);
+
+    const server = emptyRows();
+    const replayed = applyOutbox(server, null, useDB.getState().outbox);
+    expect(replayed.rows.transactions.replayed_txn).toBeDefined();
+    expect(replayed.rows.transactions.replayed_txn.updated_at).toBeDefined();
+    expect(typeof replayed.rows.transactions.replayed_txn.updated_at).toBe('string');
+  });
 });
 
 describe('soft delete', () => {
@@ -55,17 +98,21 @@ describe('soft delete', () => {
     expect(rows.transaction_lines.old.deleted_at).toBe('2026-10-01T00:00:00Z');
     expect(outbox.map((o) => o.rowId).sort()).toEqual(['a', 'l1', 'l2', 's1']);
     expect(outbox.every((o) => o.kind === 'patch')).toBe(true);
+    expect(outbox[0]).toMatchObject({ kind: 'patch', patch: { deleted_at: stamp, updated_at: stamp } });
     expect(rows.transactions.b.deleted_at).toBeNull();
   });
 
   it('restores exactly the set that was deleted together', () => {
     remove('transactions', 'a');
     restore('transactions', 'a');
-    const { rows } = useDB.getState();
+    const { rows, outbox } = useDB.getState();
     expect(rows.transactions.a.deleted_at).toBeNull();
     expect(rows.transaction_lines.l1.deleted_at).toBeNull();
     expect(rows.shares.s1.deleted_at).toBeNull();
     expect(rows.transaction_lines.old.deleted_at).toBe('2026-10-01T00:00:00Z');
+    // Restore operations should patch deleted_at to null and update updated_at
+    const restoreOps = outbox.slice(-4);
+    expect(restoreOps.every((o) => o.kind === 'patch' && o.patch.deleted_at === null && typeof o.patch.updated_at === 'string')).toBe(true);
   });
 
   it('returns null for a row that is already deleted', () => {

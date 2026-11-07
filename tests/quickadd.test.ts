@@ -177,6 +177,13 @@ describe('saveDraft', () => {
     // If amount changes, to_amount is recomputed
     const { txn: txnRecomputed } = saveDraft({ ...prefilled, amount: 2000 }, { ...opts, editId: existingTxn.id });
     expect(txnRecomputed.to_amount).toBe(168200);
+
+    // If amount changes AND user explicitly provides a custom to_amount, the custom to_amount is preserved
+    const { txn: txnCustomToAmount } = saveDraft(
+      { ...prefilled, amount: 2000, to_amount: 170000 },
+      { ...opts, editId: existingTxn.id },
+    );
+    expect(txnCustomToAmount.to_amount).toBe(170000);
   });
 
   it('a backdated entry keeps the current clock time on that day', () => {

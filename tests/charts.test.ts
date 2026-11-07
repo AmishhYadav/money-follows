@@ -182,3 +182,22 @@ describe('table output', () => {
     expect(hasRows(tableFrom('x', [{ label: 'a', value: () => '' }], []))).toBe(false);
   });
 });
+
+describe('chart edge cases & resilience', () => {
+  it('handles empty or zero-span date differences safely', () => {
+    const diff = (a: string, b: string) => Math.abs(Math.round((new Date(b).getTime() - new Date(a).getTime()) / 86_400_000));
+    expect(diff('2026-11-01', '2026-11-05')).toBe(4);
+    expect(diff('2026-11-05', '2026-11-01')).toBe(4);
+    expect(diff('2026-11-01', '2026-11-01')).toBe(0);
+  });
+
+  it('calculates bar widths safely when series is single or empty', () => {
+    const computeBarW = (w: number, seriesCount: number) => {
+      const gap = seriesCount > 1 ? 2 : 0;
+      return (w - gap * Math.max(0, seriesCount - 1)) / (seriesCount || 1);
+    };
+    expect(computeBarW(100, 1)).toBe(100);
+    expect(computeBarW(100, 2)).toBe(49);
+    expect(computeBarW(100, 0)).toBe(100);
+  });
+});

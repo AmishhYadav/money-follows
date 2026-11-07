@@ -43,7 +43,7 @@ export function TimeChart({
   height?: number;
 }) {
   const money = useMoneyText();
-  const span = points.length > 1 ? diffDays(points[0].date, points[points.length - 1].date) : 0;
+  const span = points.length > 1 ? Math.abs(diffDays(points[0].date, points[points.length - 1].date)) : 0;
   // A range is offered only when it is narrower than the data; "All" is always there.
   const options = useMemo(() => RANGES.filter((r) => r.id === 'all' || r.days < span), [span]);
   const [range, setRange] = useState<RangeId>(span > 190 ? '6m' : 'all');

@@ -5,7 +5,7 @@ import { parseCsv, serializeCsv, type CsvColumnMapping, type CsvParseResult, typ
 import { applyRules, matchPayeeMemory } from '@core/rules';
 import { isDuplicate } from '@core/dedupe';
 import { convert, lookupFallbackRate, minorDigits } from '@core/money';
-import { localDateOf } from '@core/dates';
+import { localDateOf, zonedToUtc } from '@core/dates';
 import { fold } from '@core/text';
 import type { Currency, LocalDate, Profile, Rule, Transaction, UUID } from '@core/types';
 
@@ -141,14 +141,7 @@ export function prepareCsvImportPreview(
 }
 
 function atLocalNoon(date: LocalDate, timeZone: string): string {
-  const [year, month, day] = date.split('-').map(Number);
-  const guess = Date.UTC(year, month - 1, day, 12);
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-  }).formatToParts(new Date(guess));
-  const p = Object.fromEntries(parts.filter((part) => part.type !== 'literal').map((part) => [part.type, Number(part.value)]));
-  const displayedAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute);
-  return new Date(guess - (displayedAsUtc - guess)).toISOString();
+  return zonedToUtc(date, '12:00', timeZone).toISOString();
 }
 
 function minorDecimal(value: number, currency: string): string {
@@ -253,7 +246,7 @@ export function exportTransactionsCsv(opts: { startDate?: LocalDate; endDate?: L
       Category: txn.category_id ? categories.get(txn.category_id) ?? '' : '',
       Account: txn.account_id ? accounts.get(txn.account_id) ?? '' : '',
       Mode: txn.mode_id ? modes.get(txn.mode_id) ?? '' : '',
-      Tags: txn.tags.join(', '),
+      Tags: (txn.tags ?? []).join(', '),
       Note: txn.note ?? '',
       Source: txn.source,
       Reviewed: txn.needs_review ? 'no' : 'yes',

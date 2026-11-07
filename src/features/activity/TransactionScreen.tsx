@@ -191,7 +191,7 @@ export function TransactionDetail({ txn, onGone }: { txn: Transaction; onGone: (
         )}
         <Row title="Date" detail={`${fmtDateShort(date)}, ${time.toLowerCase()}`} />
         {txn.note ? <Row title="Note" subtitle={txn.note} /> : null}
-        {txn.tags.length ? (
+        {txn.tags?.length ? (
           <Row
             title="Tags"
             accessory={

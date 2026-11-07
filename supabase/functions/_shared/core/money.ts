@@ -36,7 +36,12 @@ export function roundMinor(x: number): Minor {
  */
 export function parseAmount(text: string, currency: Currency = 'INR'): Minor | null {
   const digits = minorDigits(currency);
-  const s = text.replace(/[\s,₹$€£]|rs\.?|inr/gi, '');
+  const sym = currencySymbol(currency);
+  let s = text.replace(/[\s,₹$€£¥]|rs\.?|inr/gi, '');
+  if (sym && s.includes(sym)) s = s.replaceAll(sym, '');
+  if (currency && s.toUpperCase().includes(currency.toUpperCase())) {
+    s = s.replace(new RegExp(currency, 'gi'), '');
+  }
   const m = /^(-)?(\d*)(?:\.(\d*))?$/.exec(s);
   if (!m || (!m[2] && !m[3])) return null;
   const frac = m[3] ?? '';

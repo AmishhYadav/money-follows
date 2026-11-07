@@ -348,3 +348,58 @@ describe('detectRecurring', () => {
     expect(detectRecurring([], { today: '2026-11-07' })).toEqual([]);
   });
 });
+
+describe('postingFor currency conversion', () => {
+  it('correctly scales amount_base across currencies with different minor digits', () => {
+    // JPY has 0 minor digits: 1,000 JPY @ 0.55 INR/JPY = 550 INR (55,000 paise)
+    const jpyRule = rule({
+      id: 'sub-jp',
+      currency: 'JPY',
+      amount: 1000,
+      kind: 'subscription',
+    });
+    const jpyPost = postingFor(jpyRule, '2026-11-08', {
+      occurredAt: '2026-11-08T10:00:00.000Z',
+      baseCurrency: 'INR',
+      fxRate: 0.55,
+      source: 'recurring',
+    });
+    expect(jpyPost.amount).toBe(1000);
+    expect(jpyPost.currency).toBe('JPY');
+    expect(jpyPost.amount_base).toBe(55000); // 550.00 INR = 55000 paise
+
+    // KWD has 3 minor digits: 1.000 KWD (1000 fils) @ 270 INR/KWD = 270 INR (27,000 paise)
+    const kwdRule = rule({
+      id: 'sub-kwd',
+      currency: 'KWD',
+      amount: 1000,
+      kind: 'bill',
+    });
+    const kwdPost = postingFor(kwdRule, '2026-11-08', {
+      occurredAt: '2026-11-08T10:00:00.000Z',
+      baseCurrency: 'INR',
+      fxRate: 270,
+      source: 'recurring',
+    });
+    expect(kwdPost.amount).toBe(1000);
+    expect(kwdPost.amount_base).toBe(27000);
+
+    // USD (2 digits) to INR (2 digits): $10.00 (1000 cents) @ 84.1 INR/USD = 841.00 INR (84,100 paise)
+    const usdRule = rule({
+      id: 'sub-usd',
+      currency: 'USD',
+      amount: 1000,
+      kind: 'subscription',
+    });
+    const usdPost = postingFor(usdRule, '2026-11-08', {
+      occurredAt: '2026-11-08T10:00:00.000Z',
+      baseCurrency: 'INR',
+      fxRate: 84.1,
+      source: 'recurring',
+    });
+    expect(usdPost.amount).toBe(1000);
+    expect(usdPost.amount_base).toBe(84100);
+  });
+});
+
+

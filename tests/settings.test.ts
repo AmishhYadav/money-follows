@@ -190,6 +190,8 @@ class FakeDb {
     let op: 'select' | 'upsert' | 'delete' = 'select';
     let payload: Row[] = [];
     let limitCount: number | null = null;
+    let rangeFrom: number | null = null;
+    let rangeTo: number | null = null;
 
     const run = async (): Promise<{ data: Row[] | null; error: null }> => {
       const list = (db.tables[table] ??= []);
@@ -203,7 +205,11 @@ class FakeDb {
         return { data: deleted.map((r) => ({ ...r })), error: null };
       }
       let out = list.filter((r) => filters.every((f) => f(r)));
-      if (limitCount !== null) out = out.slice(0, limitCount);
+      if (rangeFrom !== null && rangeTo !== null) {
+        out = out.slice(rangeFrom, rangeTo + 1);
+      } else if (limitCount !== null) {
+        out = out.slice(0, limitCount);
+      }
       return { data: out.map((r) => ({ ...r })), error: null };
     };
 
@@ -237,6 +243,16 @@ class FakeDb {
       },
       lte: (col: string, val: string) => {
         filters.push((r) => String(r[col] ?? '') <= val);
+        return builder;
+      },
+      lt: (col: string, val: string) => {
+        filters.push((r) => String(r[col] ?? '') < val);
+        return builder;
+      },
+      order: (_col: string, _opts?: { ascending: boolean }) => builder,
+      range: (from: number, to: number) => {
+        rangeFrom = from;
+        rangeTo = to;
         return builder;
       },
       limit: (n: number) => {
@@ -369,6 +385,32 @@ describe('tick Wave I notification kinds & syncFxRates', () => {
     expect((await dueFor(makeCtx(db, '2026-12-01', 10 * 60, 2), [monthlyRecapKind])).map((d) => d.key)).toEqual([
       'monthly_recap:self:2026-11',
     ]);
+  });
+
+  it('paginates transaction rows in budgetsKind when there are over 1,000 transactions', async () => {
+    const db = new FakeDb();
+    db.tables.budgets = [{ id: 'b1', user_id: USER, category_id: null, amount: 200_000, starts_on: '2026-11-01', rollover: false, deleted_at: null }];
+    db.tables.categories = [{ id: 'c1', user_id: USER, name: 'Food', kind: 'expense', deleted_at: null }];
+    db.tables.budget_overrides = [];
+    db.tables.transaction_lines = [];
+    db.tables.transactions = [];
+    for (let i = 0; i < 1100; i++) {
+      db.tables.transactions.push({
+        id: `tx-stress-${i}`,
+        user_id: USER,
+        deleted_at: null,
+        created_at: '2026-11-02T10:00:00Z',
+        kind: 'expense',
+        amount: 150,
+        amount_base: 150,
+        currency: 'INR',
+        occurred_at: '2026-11-02T10:00:00Z',
+        category_id: 'c1',
+      });
+    }
+
+    const due = await dueFor(makeCtx(db, '2026-11-02', 10 * 60, 1), [budgetsKind]);
+    expect(due.map((d) => d.key)).toEqual(['budget:b1:2026-11-01:80']);
   });
 
   it('finds recent captures even when their transaction date is older than the capture', async () => {

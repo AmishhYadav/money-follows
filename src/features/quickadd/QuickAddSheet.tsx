@@ -253,7 +253,8 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
       haptic('warning');
       return;
     }
-    if (kind !== 'transfer' && !categoryId) {
+    const hasCategoryLines = Array.isArray(slotValues.lines) && slotValues.lines.length > 0;
+    if (kind !== 'transfer' && !categoryId && !hasCategoryLines) {
       setNudge('category');
       haptic('warning');
       return;

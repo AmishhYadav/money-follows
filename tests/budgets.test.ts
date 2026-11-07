@@ -196,8 +196,8 @@ describe('Home reconciles with the ledger', () => {
     return spent;
   }
 
-  function home(today: string, startDay: number, offset = 0) {
-    const fx = buildFixture({ today, variant: 'student' });
+  function home(todayOrFx: string | ReturnType<typeof buildFixture>, startDay: number, offset = 0) {
+    const fx = typeof todayOrFx === 'string' ? buildFixture({ today: todayOrFx, variant: 'student' }) : todayOrFx;
     const tz = fx.profile.timezone as string;
     const rows = fx.rows;
     const catIds = new Set(rows.categories.filter((c: Category) => c.kind === 'expense').map((c: Category) => c.id));
@@ -213,8 +213,9 @@ describe('Home reconciles with the ledger', () => {
 
   it('the spent total equals the ledger sum for every start day and for February and a year boundary', () => {
     for (const today of ['2026-11-04T14:30', '2026-11-24T14:30', '2026-12-31T10:00', '2027-01-03T10:00', '2027-02-27T10:00', '2027-03-01T10:00']) {
+      const fx = buildFixture({ today, variant: 'student' });
       for (const startDay of [1, 5, 25, 28]) {
-        const { view, ref, period } = home(today, startDay);
+        const { view, ref, period } = home(fx, startDay);
         expect(view.spent, `${today} day ${startDay} ${period.start}`).toBe(ref);
       }
     }

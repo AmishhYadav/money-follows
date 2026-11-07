@@ -253,7 +253,15 @@ export function putAll(entries: Array<{ [K in TableName]: [K, TableRow[K]] }[Tab
     }
     return { rows };
   });
-  for (const [t, row] of entries) enqueue({ id: opId(), kind: 'upsert', table: t, rowId: row.id, row: { ...row } as Record<string, unknown> });
+  for (const [t, row] of entries) {
+    enqueue({
+      id: opId(),
+      kind: 'upsert',
+      table: t,
+      rowId: row.id,
+      row: { ...row, updated_at: stamp } as Record<string, unknown>,
+    });
+  }
 }
 
 export function putMany<K extends TableName>(table: K, list: TableRow[K][]) {
@@ -292,7 +300,7 @@ export function remove(table: TableName, id: string): string | null {
     }
     return { rows };
   });
-  for (const [t, rid] of set) enqueue({ id: opId(), kind: 'patch', table: t, rowId: rid, patch: { deleted_at: stamp } });
+  for (const [t, rid] of set) enqueue({ id: opId(), kind: 'patch', table: t, rowId: rid, patch: { deleted_at: stamp, updated_at: stamp } });
   return stamp;
 }
 
@@ -314,7 +322,7 @@ export function restore(table: TableName, id: string) {
     }
     return { rows };
   });
-  for (const [t, rid] of set) enqueue({ id: opId(), kind: 'patch', table: t, rowId: rid, patch: { deleted_at: null } });
+  for (const [t, rid] of set) enqueue({ id: opId(), kind: 'patch', table: t, rowId: rid, patch: { deleted_at: null, updated_at: at } });
 }
 
 /** Delete for good, now (Recently deleted → Delete). The database cascades to children. */

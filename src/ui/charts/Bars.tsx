@@ -63,7 +63,7 @@ export function Bars({
   const inner = Math.max(1, width - gutter);
   const slotBands = bands(slots.length, inner, series.length > 1 ? 0.78 : 0.62).map((b) => ({ ...b, x: b.x + gutter, cx: b.cx + gutter }));
   const gap = series.length > 1 ? 2 : 0;
-  const barW = (b: { w: number }) => (b.w - gap * (series.length - 1)) / series.length;
+  const barW = (b: { w: number }) => (b.w - gap * Math.max(0, series.length - 1)) / (series.length || 1);
   const labelled = new Set(labelIndexes(slots.length, inner, labelWidth * (em / 16) + 8));
   const yOf = (v: number) => plotH - (v / top) * plotH;
 

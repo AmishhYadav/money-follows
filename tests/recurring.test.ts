@@ -74,6 +74,8 @@ class Query implements PromiseLike<{ data: unknown; error: { code?: string; mess
   private payload: Row | Row[] | null = null;
   private orderBy: { col: string; asc: boolean } | null = null;
   private max: number | null = null;
+  private rangeFrom: number | null = null;
+  private rangeTo: number | null = null;
   private opts: { onConflict?: string; ignoreDuplicates?: boolean } = {};
 
   constructor(private db: FakeDb, private table: string) {}
@@ -118,6 +120,10 @@ class Query implements PromiseLike<{ data: unknown; error: { code?: string; mess
     this.filters.push((r) => r[col] != null && String(r[col]) >= v);
     return this;
   }
+  lt(col: string, v: string) {
+    this.filters.push((r) => r[col] != null && String(r[col]) < v);
+    return this;
+  }
   in(col: string, vs: unknown[]) {
     this.filters.push((r) => vs.includes(r[col]));
     return this;
@@ -128,6 +134,11 @@ class Query implements PromiseLike<{ data: unknown; error: { code?: string; mess
   }
   limit(n: number) {
     this.max = n;
+    return this;
+  }
+  range(from: number, to: number) {
+    this.rangeFrom = from;
+    this.rangeTo = to;
     return this;
   }
 
@@ -141,7 +152,11 @@ class Query implements PromiseLike<{ data: unknown; error: { code?: string; mess
         const { col, asc } = this.orderBy;
         out.sort((a, b) => (String(a[col]) < String(b[col]) ? -1 : 1) * (asc ? 1 : -1));
       }
-      if (this.max !== null) out = out.slice(0, this.max);
+      if (this.rangeFrom !== null && this.rangeTo !== null) {
+        out = out.slice(this.rangeFrom, this.rangeTo + 1);
+      } else if (this.max !== null) {
+        out = out.slice(0, this.max);
+      }
       return { data: out, error: null };
     }
     if (this.op === 'insert') {

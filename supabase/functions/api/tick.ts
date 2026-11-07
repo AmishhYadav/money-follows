@@ -235,6 +235,31 @@ export const iouKind: NotificationKind = async (ctx) => {
   return iouNotices(candidates, names, balances, ctx.now, noticeOptions(ctx)).map(asDue);
 };
 
+async function fetchUserRows<T>(
+  admin: Admin,
+  table: string,
+  userId: string,
+  applyFilter?: (query: any) => any,
+): Promise<T[]> {
+  const page = 1000;
+  const out: T[] = [];
+  for (let from = 0; ; from += page) {
+    let q = admin
+      .from(table)
+      .select('*')
+      .eq('user_id', userId)
+      .is('deleted_at', null);
+    if (applyFilter) q = applyFilter(q);
+    const { data, error } = await q
+      .order('id', { ascending: true })
+      .range(from, from + page - 1);
+    if (error) throw error;
+    out.push(...((data ?? []) as T[]));
+    if (!data || data.length < page) break;
+  }
+  return out;
+}
+
 /** Budget 80% and 100% alerts in the current period. */
 export const budgetsKind: NotificationKind = async (ctx) => {
   const { data: budgetRows, error: bErr } = await ctx.admin
@@ -246,25 +271,27 @@ export const budgetsKind: NotificationKind = async (ctx) => {
   const budgets = (budgetRows ?? []) as Budget[];
   if (!budgets.length) return [];
 
-  const [overridesRes, catsRes, txnsRes, linesRes] = await Promise.all([
+  const [overridesRes, catsRes, txns, lines] = await Promise.all([
     ctx.admin.from('budget_overrides').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
     ctx.admin.from('categories').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
-    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
-    ctx.admin.from('transaction_lines').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+    fetchUserRows<Transaction>(ctx.admin, 'transactions', ctx.userId),
+    fetchUserRows<TransactionLine>(ctx.admin, 'transaction_lines', ctx.userId),
   ]);
-  for (const r of [overridesRes, catsRes, txnsRes, linesRes]) if (r.error) throw r.error;
+  if (overridesRes.error) throw overridesRes.error;
+  if (catsRes.error) throw catsRes.error;
 
   const tz = zoneOf(ctx.profile);
   const startDay = ctx.profile.month_start_day || 1;
   const period = periodOf(ctx.now.date, startDay);
   const categories = (catsRes.data ?? []) as Category[];
   const expenseCatIds = new Set(categories.filter((c) => c.kind === 'expense').map((c) => c.id));
-  const lines = linesByTxn((linesRes.data ?? []) as TransactionLine[]);
+  const isExpenseCategory = (id: string | null) => Boolean(id && expenseCatIds.has(id));
+  const lineMap = linesByTxn(lines);
   const index = indexSpend(
-    (txnsRes.data ?? []) as Transaction[],
+    txns,
     (t) => localDateOf(t.occurred_at, tz),
-    lines,
-    (id) => (id ? expenseCatIds.has(id) : true),
+    lineMap,
+    isExpenseCategory,
     startDay,
   );
   const set = evaluateBudgets({
@@ -293,17 +320,15 @@ export const lowBalanceKind: NotificationKind = async (ctx) => {
   const accounts = (accRows ?? []) as Account[];
   if (!accounts.some((a) => ['cash', 'bank', 'wallet', 'upi_lite'].includes(a.type))) return [];
 
-  const [txnsRes, settlesRes] = await Promise.all([
-    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
-    ctx.admin.from('settlements').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+  const [txns, settles] = await Promise.all([
+    fetchUserRows<Transaction>(ctx.admin, 'transactions', ctx.userId),
+    fetchUserRows<Settlement>(ctx.admin, 'settlements', ctx.userId),
   ]);
-  if (txnsRes.error) throw txnsRes.error;
-  if (settlesRes.error) throw settlesRes.error;
 
   const balances = accountBalances(
     accounts,
-    (txnsRes.data ?? []) as Transaction[],
-    (settlesRes.data ?? []) as Settlement[],
+    txns,
+    settles,
     zoneOf(ctx.profile),
     ctx.profile.base_currency || 'INR',
   );
@@ -326,17 +351,13 @@ export const cardDueKind: NotificationKind = async (ctx) => {
   const cards = (accRows ?? []) as Account[];
   if (!cards.length) return [];
 
-  const [txnsRes, settlesRes] = await Promise.all([
-    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
-    ctx.admin.from('settlements').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+  const [txns, settlements] = await Promise.all([
+    fetchUserRows<Transaction>(ctx.admin, 'transactions', ctx.userId),
+    fetchUserRows<Settlement>(ctx.admin, 'settlements', ctx.userId),
   ]);
-  if (txnsRes.error) throw txnsRes.error;
-  if (settlesRes.error) throw settlesRes.error;
 
   const tz = zoneOf(ctx.profile);
   const base = ctx.profile.base_currency || 'INR';
-  const txns = (txnsRes.data ?? []) as Transaction[];
-  const settlements = (settlesRes.data ?? []) as Settlement[];
   const cycles = new Map<string, CardCycle>();
   for (const card of cards) {
     cycles.set(card.id, cardCycle(card, txns, ctx.now.date, tz, { base, settlements }));
@@ -348,16 +369,19 @@ export const cardDueKind: NotificationKind = async (ctx) => {
 export const dailyNudgeKind: NotificationKind = async (ctx) => {
   const opts = noticeOptions(ctx);
   if (!dailyNudgeNotice(false, ctx.now, opts).length) return [];
+  const tz = zoneOf(ctx.profile);
+  const startAt = zonedToUtc(ctx.now.date, '00:00', tz).toISOString();
+  const endAt = zonedToUtc(addDays(ctx.now.date, 1), '00:00', tz).toISOString();
   const { data: txns, error } = await ctx.admin
     .from('transactions')
-    .select('occurred_at')
+    .select('id')
     .eq('user_id', ctx.userId)
-    .is('deleted_at', null);
+    .is('deleted_at', null)
+    .gte('occurred_at', startAt)
+    .lt('occurred_at', endAt)
+    .limit(1);
   if (error) throw error;
-  const tz = zoneOf(ctx.profile);
-  const hasLoggedToday = ((txns ?? []) as Array<{ occurred_at: string }>).some(
-    (t) => localDateOf(t.occurred_at, tz) === ctx.now.date,
-  );
+  const hasLoggedToday = Boolean(txns && txns.length > 0);
   return dailyNudgeNotice(hasLoggedToday, ctx.now, opts).map(asDue);
 };
 
@@ -365,29 +389,35 @@ export const dailyNudgeKind: NotificationKind = async (ctx) => {
 export const weeklyDigestKind: NotificationKind = async (ctx) => {
   if (ctx.now.weekday !== 7) return [];
   const opts = noticeOptions(ctx);
-  const [txnsRes, linesRes, catsRes] = await Promise.all([
-    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
-    ctx.admin.from('transaction_lines').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
-    ctx.admin.from('categories').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
-  ]);
-  for (const r of [txnsRes, linesRes, catsRes]) if (r.error) throw r.error;
-
   const tz = zoneOf(ctx.profile);
   const weekStart = addDays(ctx.now.date, -6);
   const weekEnd = ctx.now.date;
+  const startAt = zonedToUtc(weekStart, '00:00', tz).toISOString();
+  const endAt = zonedToUtc(addDays(weekEnd, 1), '00:00', tz).toISOString();
+
+  const [txns, lines, catsRes] = await Promise.all([
+    fetchUserRows<Transaction>(ctx.admin, 'transactions', ctx.userId, (q) =>
+      q.gte('occurred_at', startAt).lt('occurred_at', endAt),
+    ),
+    fetchUserRows<TransactionLine>(ctx.admin, 'transaction_lines', ctx.userId),
+    ctx.admin.from('categories').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+  ]);
+  if (catsRes.error) throw catsRes.error;
+
   const categories = (catsRes.data ?? []) as Category[];
   const expenseCatIds = new Set(categories.filter((c) => c.kind === 'expense').map((c) => c.id));
+  const isExpenseCategory = (id: string | null) => Boolean(id && expenseCatIds.has(id));
   const catNames = new Map(categories.map((c) => [c.id, c.name]));
-  const lines = linesByTxn((linesRes.data ?? []) as TransactionLine[]);
+  const lineMap = linesByTxn(lines);
 
   let spent = 0;
   let count = 0;
   const byCat = new Map<string, Minor>();
-  for (const t of (txnsRes.data ?? []) as Transaction[]) {
+  for (const t of txns) {
     if (t.deleted_at) continue;
     const d = localDateOf(t.occurred_at, tz);
     if (d < weekStart || d > weekEnd) continue;
-    const parts = spendParts(t, lines.get(t.id), (id) => (id ? expenseCatIds.has(id) : true));
+    const parts = spendParts(t, lineMap.get(t.id), isExpenseCategory);
     if (!parts.length) continue;
     count++;
     for (const p of parts) {
@@ -414,28 +444,32 @@ export const monthlyRecapKind: NotificationKind = async (ctx) => {
   const current = periodOf(ctx.now.date, startDay);
   if (ctx.now.date !== current.start) return [];
   const prev = shiftPeriod(current, -1, startDay);
+  const tz = zoneOf(ctx.profile);
+  const startAt = zonedToUtc(prev.start, '00:00', tz).toISOString();
+  const endAt = zonedToUtc(addDays(prev.end, 1), '00:00', tz).toISOString();
 
-  const [txnsRes, linesRes, catsRes] = await Promise.all([
-    ctx.admin.from('transactions').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
-    ctx.admin.from('transaction_lines').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
+  const [txns, lines, catsRes] = await Promise.all([
+    fetchUserRows<Transaction>(ctx.admin, 'transactions', ctx.userId, (q) =>
+      q.gte('occurred_at', startAt).lt('occurred_at', endAt),
+    ),
+    fetchUserRows<TransactionLine>(ctx.admin, 'transaction_lines', ctx.userId),
     ctx.admin.from('categories').select('*').eq('user_id', ctx.userId).is('deleted_at', null),
   ]);
-  for (const r of [txnsRes, linesRes, catsRes]) if (r.error) throw r.error;
+  if (catsRes.error) throw catsRes.error;
 
-  const tz = zoneOf(ctx.profile);
   const categories = (catsRes.data ?? []) as Category[];
   const expenseCatIds = new Set(categories.filter((c) => c.kind === 'expense').map((c) => c.id));
-  const isExpense = (id: string | null) => (id ? expenseCatIds.has(id) : true);
-  const lines = linesByTxn((linesRes.data ?? []) as TransactionLine[]);
+  const isExpense = (id: string | null) => Boolean(id && expenseCatIds.has(id));
+  const lineMap = linesByTxn(lines);
 
   let spent = 0;
   let income = 0;
   let count = 0;
-  for (const t of (txnsRes.data ?? []) as Transaction[]) {
+  for (const t of txns) {
     if (t.deleted_at) continue;
     const d = localDateOf(t.occurred_at, tz);
     if (d < prev.start || d > prev.end) continue;
-    const sp = spendParts(t, lines.get(t.id), isExpense);
+    const sp = spendParts(t, lineMap.get(t.id), isExpense);
     const inc = incomeOf(t, isExpense);
     if (sp.length || inc > 0) count++;
     for (const p of sp) spent += p.amount;
@@ -678,6 +712,9 @@ async function authorized(req: Request, admin: Admin): Promise<boolean> {
   const given = req.headers.get('x-mf-cron') ?? '';
   if (!given) return false;
   cronSecret ??= await secret(admin, 'mf_cron_secret');
+  if (cronSecret && safeEqual(given, cronSecret)) return true;
+  // If verification failed, re-fetch once from Vault in case secret was rotated.
+  cronSecret = await secret(admin, 'mf_cron_secret');
   return !!cronSecret && safeEqual(given, cronSecret);
 }
 

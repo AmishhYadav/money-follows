@@ -182,7 +182,9 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
     if (isSameCurrency) {
       to_amount = null;
     } else if (fromAcc && toAcc && fromAcc.currency !== toAcc.currency) {
-      if (!to_amount || (before && (before.amount !== draft.amount || before.account_id !== draft.account_id || before.to_account_id !== draft.to_account_id))) {
+      const userChangedToAmount = before ? draft.to_amount !== before.to_amount : Boolean(draft.to_amount);
+      const inputsChanged = before && (before.amount !== draft.amount || before.account_id !== draft.account_id || before.to_account_id !== draft.to_account_id);
+      if (!to_amount || (inputsChanged && !userChangedToAmount)) {
         const crossRate = lookupFallbackRate(fromAcc.currency, toAcc.currency) ?? 1;
         to_amount = convert(draft.amount, crossRate, fromAcc.currency, toAcc.currency);
       }

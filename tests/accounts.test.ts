@@ -180,6 +180,23 @@ describe('reconcile', () => {
     reconcileAccount({ account: card, current: -1_240_000, target: -1_000_000, base: 'INR' });
     expect(balanceOf(card.id)).toBe(-1_000_000);
   });
+
+  it('correctly converts foreign currency reconciliation difference into base paise', () => {
+    // JPY (0 minor digits): target is 10,000 JPY, current is 8,000 JPY -> diff = 2,000 JPY.
+    // Rate: 0.55 INR/JPY -> diff in base should be 2000 * 0.55 = 1100 INR = 110,000 paise.
+    const jpyAccount = createAccount(input({ name: 'JPY Cash', currency: 'JPY', opening_balance: 8000 }));
+    const t = reconcileAccount({
+      account: jpyAccount,
+      current: 8000,
+      target: 10000,
+      base: 'INR',
+      rate: 0.55,
+    });
+    expect(t).not.toBeNull();
+    expect(t?.amount).toBe(2000);
+    expect(t?.currency).toBe('JPY');
+    expect(t?.amount_base).toBe(110000); // 1100.00 INR = 110000 paise
+  });
 });
 
 describe('transfers', () => {

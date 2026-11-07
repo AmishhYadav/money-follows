@@ -17,7 +17,7 @@ import type { Currency, LocalDate, Minor, Recurring, RecurringKind, Transaction,
 import type { Period } from './dates.ts';
 import { addDays, addMonths, daysInMonth, diffDays, parts, ymd } from './dates.ts';
 import { payeeKey } from './text.ts';
-import { roundMinor } from './money.ts';
+import { convert, roundMinor } from './money.ts';
 
 export type RuleShape = Pick<Recurring, 'freq' | 'interval' | 'anchor_date' | 'day_rule' | 'ends_on'>;
 
@@ -292,7 +292,7 @@ export type Posting = Omit<Transaction, 'id' | 'user_id' | 'deleted_at' | 'creat
 export function postingFor(rule: Recurring, due: LocalDate, o: PostingOptions): Posting {
   const kind = postsAs(rule);
   const rate = rule.currency === o.baseCurrency ? 1 : (o.fxRate ?? 1);
-  const amountBase = rule.currency === o.baseCurrency ? rule.amount : roundMinor(rule.amount * rate);
+  const amountBase = rule.currency === o.baseCurrency ? rule.amount : convert(rule.amount, rate, rule.currency, o.baseCurrency);
   return {
     kind,
     amount: rule.amount,

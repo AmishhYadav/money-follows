@@ -260,7 +260,7 @@ export function buildIndex(txns: readonly Transaction[], ctx: SearchCtx): Indexe
     const mode = txn.mode_id ? fold(ctx.modes.get(txn.mode_id)?.name) : '';
     const peopleIds = [...(ctx.sharePeople?.get(txn.id) ?? []), ...(txn.paid_by_person_id ? [txn.paid_by_person_id] : [])];
     const people = [...new Set(peopleIds)].map((id) => fold(ctx.people.get(id)?.name)).filter(Boolean);
-    const tags = txn.tags.map(fold);
+    const tags = (txn.tags ?? []).map(fold);
     const payee = fold(txn.payee);
     const note = fold(txn.note);
     const text = [payee, note, ...tags].filter(Boolean).join(' ');
@@ -331,7 +331,7 @@ function matchTerm(e: IndexedTxn, term: Term, ctx: SearchCtx): boolean {
       switch (term.v) {
         case 'receipt': return e.hasReceipt;
         case 'note': return !!t.note;
-        case 'tags': case 'tag': return t.tags.length > 0;
+        case 'tags': case 'tag': return (t.tags ?? []).length > 0;
         case 'payee': return !!t.payee;
       }
       return false;

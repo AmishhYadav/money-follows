@@ -520,6 +520,12 @@ export async function serveCapture(
     const amount_base = isBase ? finalTarget.amount : convert(finalTarget.amount, fx_rate, currency, baseCurrency);
     const nowIso = now.toISOString();
 
+    const toAccount = parsed.toAccountId ? ctx.accounts.find((a) => a.id === parsed.toAccountId) : undefined;
+    const to_amount =
+      parsed.toAccountId && targetAccount && toAccount && targetAccount.currency !== toAccount.currency
+        ? convert(finalTarget.amount, lookupFallbackRate(currency, toAccount.currency) ?? 1, currency, toAccount.currency)
+        : null;
+
     const row: Record<string, unknown> = {
       user_id: userId,
       kind: finalTarget.kind,
@@ -529,7 +535,7 @@ export async function serveCapture(
       amount_base,
       account_id: finalTarget.account_id,
       to_account_id: parsed.toAccountId,
-      to_amount: parsed.toAccountId ? finalTarget.amount : null,
+      to_amount,
       category_id: finalTarget.category_id,
       payee_id: matchPayeeMemory(ctx.payees, finalTarget.payee ?? '')?.id ?? null,
       mode_id: finalTarget.mode_id,

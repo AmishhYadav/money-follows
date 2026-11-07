@@ -140,6 +140,11 @@ function recordLocalCapture(fields: {
   const isBase = currency.toUpperCase() === baseCurrency.toUpperCase();
   const fx_rate = isBase ? 1 : (lookupFallbackRate(currency, baseCurrency) ?? 1);
   const amount_base = isBase ? fields.amount : convert(fields.amount, fx_rate, currency, baseCurrency);
+  const toAcct = fields.toAccountId ? state.rows.accounts[fields.toAccountId] : undefined;
+  const to_amount =
+    fields.toAccountId && acct && toAcct && acct.currency !== toAcct.currency
+      ? convert(fields.amount, lookupFallbackRate(currency, toAcct.currency) ?? 1, currency, toAcct.currency)
+      : null;
   const txn: Transaction = {
     id: newId(),
     user_id: userId,
@@ -151,7 +156,7 @@ function recordLocalCapture(fields: {
     amount_base,
     account_id: fields.accountId,
     to_account_id: fields.toAccountId ?? null,
-    to_amount: fields.toAccountId ? fields.amount : null,
+    to_amount,
     category_id: fields.categoryId,
     payee_id: fields.payeeId,
     payee: fields.payee || 'Entry',

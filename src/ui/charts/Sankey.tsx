@@ -57,7 +57,7 @@ export function Sankey({
   const labelR = Math.round(Math.min(132, width * 0.35));
 
   const graph = useMemo(() => {
-    if (width <= 0 || !nodes.length) return null;
+    if (width <= 0 || !nodes.length || !links.length) return null;
     const layout = d3sankey<N, L>()
       .nodeId((n) => n.id)
       .nodeAlign((n) => n.column)
@@ -152,7 +152,14 @@ export function Sankey({
               })}
             </g>
             {graph.nodes.map((n) => {
-              if (n.x0 === undefined || n.x1 === undefined || n.y0 === undefined || n.y1 === undefined) return null;
+              if (
+                n.x0 === undefined ||
+                n.x1 === undefined ||
+                n.y0 === undefined ||
+                n.y1 === undefined ||
+                Number.isNaN(n.x0) ||
+                Number.isNaN(n.y0)
+              ) return null;
               const lit = active === null || active === n.id || n.column === 1;
               return (
                 <rect
@@ -194,7 +201,11 @@ export function Sankey({
               </div>
             );
           })}
-          {hub && hub.x0 !== undefined && hub.x1 !== undefined ? (
+          {hub &&
+          hub.x0 !== undefined &&
+          hub.x1 !== undefined &&
+          !Number.isNaN(hub.x0) &&
+          !Number.isNaN(hub.x1) ? (
             <div aria-hidden className="pointer-events-none absolute -translate-x-1/2 text-center text-caption whitespace-nowrap text-ink-2" style={{ left: (hub.x0 + hub.x1) / 2, top: 0 }}>
               Money in
             </div>

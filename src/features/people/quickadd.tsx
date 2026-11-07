@@ -257,6 +257,8 @@ function LinesField({ draft, amount, value, onChange }: FieldProps<LineDraft[]>)
 export const linesSlot: QuickAddSlot<LineDraft[]> = {
   Field: LinesField,
 
+  patchTxn: (lines, txn) => (!txn.category_id && lines[0]?.category_id ? { category_id: lines[0].category_id } : {}),
+
   validate(value, draft) {
     if (draft.kind !== 'expense' || value.length === 0) return null;
     const problem = linesProblem(value, draft.amount);

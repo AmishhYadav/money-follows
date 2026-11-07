@@ -85,14 +85,25 @@ async function selectUserRows<T>(
   orderCol = 'created_at',
   ascending = true,
 ): Promise<T[]> {
-  const { data, error } = await ctx.admin
-    .from(table)
-    .select('*')
-    .eq('user_id', ctx.userId)
-    .is('deleted_at', null)
-    .order(orderCol, { ascending });
-  if (error) throw new Error(`${table}: ${error.message}`);
-  return (data ?? []) as T[];
+  const page = 1000;
+  const out: T[] = [];
+  for (let from = 0; ; from += page) {
+    let q = ctx.admin
+      .from(table)
+      .select('*')
+      .eq('user_id', ctx.userId)
+      .is('deleted_at', null);
+    if (orderCol !== 'id') {
+      q = q.order(orderCol, { ascending });
+    }
+    const { data, error } = await q
+      .order('id', { ascending: true })
+      .range(from, from + page - 1);
+    if (error) throw new Error(`${table}: ${error.message}`);
+    out.push(...((data ?? []) as T[]));
+    if (!data || data.length < page) break;
+  }
+  return out;
 }
 
 export async function loadProfile(ctx: ToolContext): Promise<{

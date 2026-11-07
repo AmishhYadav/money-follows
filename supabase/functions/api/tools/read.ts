@@ -634,6 +634,7 @@ export const readTools: Tool[] = [
           net: totals.income - totals.spent,
           net_formatted: fmtMoney(totals.income - totals.spent, ds.currency),
         },
+        total_matched: matched.length,
         returned_count: slice.length,
         has_more: matched.length > slice.length,
         transactions: slice,

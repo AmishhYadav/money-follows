@@ -107,6 +107,8 @@ class FakeQueryBuilder implements PromiseLike<{ data: any; error: any }> {
   private conflictCols: string[] = [];
   private expectSingle = false;
   private expectMaybeSingle = false;
+  private rangeFrom?: number;
+  private rangeTo?: number;
 
   constructor(
     private readonly db: FakePostgrest,
@@ -166,6 +168,12 @@ class FakeQueryBuilder implements PromiseLike<{ data: any; error: any }> {
   }
 
   limit(_n: number): this {
+    return this;
+  }
+
+  range(from: number, to: number): this {
+    this.rangeFrom = from;
+    this.rangeTo = to;
     return this;
   }
 
@@ -243,7 +251,10 @@ class FakeQueryBuilder implements PromiseLike<{ data: any; error: any }> {
       return { data: out, error: null };
     }
 
-    const found = list.filter(matches).map((r) => ({ ...r }));
+    let found = list.filter(matches).map((r) => ({ ...r }));
+    if (this.rangeFrom !== undefined && this.rangeTo !== undefined) {
+      found = found.slice(this.rangeFrom, this.rangeTo + 1);
+    }
     if (this.expectMaybeSingle) {
       return { data: found[0] ?? null, error: null };
     }
@@ -1534,6 +1545,64 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
 
       // No tool ever invoked .delete()
       expect(db.deleteCalls).toBe(0);
+    });
+
+    it('paginates and loads all rows when user has more than 1,000 transactions', async () => {
+      const db = await seedFakeDb();
+      const txns = db.table('transactions');
+      for (let i = 0; i < 1250; i++) {
+        txns.push({
+          id: `tx-stress-${i}`,
+          user_id: USER_A,
+          account_id: 'acc-hdfc',
+          category_id: 'cat-groceries',
+          kind: 'expense',
+          amount: 1000,
+          currency: 'INR',
+          fx_rate: 1,
+          amount_base: 1000,
+          occurred_at: '2026-03-18T10:00:00.000Z',
+          payee: `Supermarket ${i}`,
+          status: 'cleared',
+          needs_review: false,
+          created_at: '2026-03-18T10:00:00.000Z',
+          updated_at: '2026-03-18T10:00:00.000Z',
+          deleted_at: null,
+        });
+      }
+
+      const res = await callTool(db, 'search_transactions', { query: 'Supermarket' });
+      expect(res.isError).toBe(false);
+      expect(res.data.totals.count).toBe(1250);
+    });
+
+    it('paginates and loads all rows when user has more than 1,000 transactions', async () => {
+      const db = await seedFakeDb();
+      const txns = db.table('transactions');
+      for (let i = 0; i < 1250; i++) {
+        txns.push({
+          id: `tx-stress-${i}`,
+          user_id: USER_A,
+          account_id: 'acc-hdfc',
+          category_id: 'cat-groceries',
+          kind: 'expense',
+          amount: 1000,
+          currency: 'INR',
+          fx_rate: 1,
+          amount_base: 1000,
+          occurred_at: '2026-03-18T10:00:00.000Z',
+          payee: `Supermarket ${i}`,
+          status: 'cleared',
+          needs_review: false,
+          created_at: '2026-03-18T10:00:00.000Z',
+          updated_at: '2026-03-18T10:00:00.000Z',
+          deleted_at: null,
+        });
+      }
+
+      const res = await callTool(db, 'search_transactions', { query: 'Supermarket' });
+      expect(res.isError).toBe(false);
+      expect(res.data.totals.count).toBe(1250);
     });
   });
 });

@@ -3,6 +3,7 @@
 
 import { clock, zonedNow, zonedToUtc } from '@core/dates.ts';
 import { txnDate } from '@core/ledger.ts';
+import { convert } from '@core/money.ts';
 import { transferFx, type Rates } from '@core/networth.ts';
 import type { Account, AccountType, ColorName, Currency, LocalDate, Minor, Transaction } from '@core/types.ts';
 import { patch, patchProfile, put, remove, rowBase, useDB } from '@/data/store';
@@ -148,7 +149,7 @@ export function reconcileAccount(opts: {
   const { account, current, target, base } = opts;
   const diff = target - current;
   if (diff === 0) return null;
-  const amount_base = account.currency === base ? diff : Math.round(diff * (opts.rate ?? 1));
+  const amount_base = account.currency === base ? diff : convert(diff, opts.rate ?? 1, account.currency, base);
   const note = opts.note?.trim();
   const txn: Transaction = {
     ...baseTransaction(),

@@ -215,4 +215,44 @@ describe('capture handler', () => {
     expect(txn?.fx_rate).toBe(84.1);
     expect(txn?.amount_base).toBe(420500);
   });
+
+  it('correctly calculates to_amount for cross-currency transfers captured via text', async () => {
+    const db = await makeAdmin();
+    db.tables.accounts = [
+      {
+        id: 'acc-usd',
+        user_id: OWNER,
+        name: 'US Checking',
+        type: 'bank',
+        currency: 'USD',
+        institution: 'Chase',
+        last4: '1111',
+        deleted_at: null,
+        archived: false,
+      },
+      {
+        id: 'acc-inr',
+        user_id: OWNER,
+        name: 'HDFC Savings',
+        type: 'bank',
+        currency: 'INR',
+        institution: 'HDFC',
+        last4: '2222',
+        deleted_at: null,
+        archived: false,
+      },
+    ];
+    const res = await serveCapture(
+      post('https://example.test/functions/v1/api/capture/text', { text: 'transfer 10 from chase to hdfc' }),
+      db,
+      { now: NOW },
+    );
+    expect(res.status).toBe(200);
+    const txn = db.table('transactions').find((r) => r.user_id === OWNER && r.kind === 'transfer');
+    expect(txn).toBeDefined();
+    expect(txn?.account_id).toBe('acc-usd');
+    expect(txn?.to_account_id).toBe('acc-inr');
+    expect(txn?.amount).toBe(1000); // $10.00 in cents
+    expect(txn?.to_amount).toBe(84100); // 1000 * 84.1 = 84100 paise (₹841.00)
+  });
 });

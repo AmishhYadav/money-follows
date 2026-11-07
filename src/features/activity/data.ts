@@ -89,9 +89,9 @@ export function bulkSetCategory(ids: readonly string[], category: Pick<Category,
 export function bulkAddTags(ids: readonly string[], tags: readonly string[]): BulkResult {
   const wanted = tags.map((t) => t.trim().replace(/^#+/, '')).filter(Boolean);
   return applyBulk(ids, (t) => {
-    const have = new Set(t.tags.map((x) => x.toLowerCase()));
+    const have = new Set((t.tags ?? []).map((x) => x.toLowerCase()));
     const add = wanted.filter((x) => !have.has(x.toLowerCase()));
-    return add.length ? { tags: [...t.tags, ...add] } : {};
+    return add.length ? { tags: [...(t.tags ?? []), ...add] } : {};
   });
 }
 
