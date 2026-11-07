@@ -1,16 +1,22 @@
-// Writes for Quick Add: the transaction itself, payee memory, and the remembered account/mode.
-// Wave 1 (agent A) extends this with splits, tags, receipts, templates and rules.
+// Writes for Quick Add: the transaction, the rows slots add with it (in ONE putAll), payee memory,
+// the remembered account and mode, and Undo.
 
-import { zonedToUtc } from '@core/dates.ts';
+import { localDateOf, zonedToUtc } from '@core/dates.ts';
 import { txnDate } from '@core/ledger.ts';
+import { convert } from '@core/money.ts';
 import { payeeKey } from '@core/text.ts';
 import type { Transaction, TxnKind } from '@core/types.ts';
-import { patch, patchProfile, put, rowBase, useDB } from '@/data/store';
+import { patch, patchProfile, put, putAll, remove, rowBase, useDB, type TableName } from '@/data/store';
+import { quickAddSlots, SLOT_KEYS, type Entries, type SlotKey, type SlotValues } from './slots';
+import type { QuickAddPrefill } from './store';
 
 export interface Draft {
   kind: TxnKind;
+  /** Minor units of `currency`, always positive. */
   amount: number;
   currency: string;
+  /** Multiply `amount` by this for the base currency. Ignored for the base currency. */
+  fx_rate?: number;
   category_id: string | null;
   account_id: string | null;
   to_account_id: string | null;
@@ -20,22 +26,78 @@ export interface Draft {
   /** Local date the money moved. */
   date: string;
   exclude_from_budget: boolean;
+  tags?: string[];
+  status?: 'cleared' | 'pending';
+  goal_id?: string | null;
+  group_id?: string | null;
+  /** What the slots hold (split, lines, repeat, goal), by slot key. */
+  slots?: SlotValues;
 }
 
+// ─── starting a draft ───────────────────────────────────────────────────────
+
+export interface DraftEnv {
+  today: string;
+  timeZone: string;
+  baseCurrency: string;
+  /** `rows.transactions`, to find the transaction being edited or duplicated. */
+  txns: Record<string, Transaction>;
+  /** The remembered account and mode, already resolved against the live accounts. */
+  defaults: { accountId: string | null; toAccountId: string | null; modeId: string | null };
+}
+
+/**
+ * The form's starting values. Priority: what the prefill says, then the transaction being edited or
+ * duplicated, then the remembered defaults. A duplicate is dated today and has no notes about review.
+ */
+export function draftFromPrefill(prefill: QuickAddPrefill | null, env: DraftEnv): Draft {
+  const p = prefill ?? {};
+  const src = p.editId ? env.txns[p.editId] : p.duplicateOf ? env.txns[p.duplicateOf] : undefined;
+  const editing = !!(p.editId && src);
+  const pick = <T,>(fromPrefill: T | undefined, fromSrc: T | undefined, fallback: T): T =>
+    fromPrefill !== undefined ? fromPrefill : fromSrc !== undefined ? fromSrc : fallback;
+  const srcKind = src && src.kind !== 'adjustment' ? src.kind : undefined;
+  const kind: TxnKind = pick<TxnKind>(p.kind, srcKind, 'expense');
+  let date = env.today;
+  if (p.occurred_at) date = localDateOf(p.occurred_at, env.timeZone);
+  else if (editing && src) date = txnDate(src, env.timeZone);
+  const d = env.defaults;
+  return {
+    kind,
+    amount: pick(p.amount, src?.amount, 0),
+    currency: pick(p.currency, src?.currency, env.baseCurrency),
+    fx_rate: editing && src && src.currency !== env.baseCurrency ? src.fx_rate : undefined,
+    category_id: kind === 'transfer' ? null : pick(p.category_id, src?.category_id, null),
+    account_id: pick(p.account_id, src ? src.account_id : undefined, d.accountId),
+    to_account_id: kind === 'transfer' ? pick(p.to_account_id, src?.to_account_id, d.toAccountId) : null,
+    mode_id: kind === 'transfer' ? null : pick(p.mode_id, src ? src.mode_id : undefined, d.modeId),
+    payee: pick(p.payee ?? undefined, src?.payee ?? undefined, ''),
+    note: pick(p.note ?? undefined, src?.note ?? undefined, ''),
+    date,
+    exclude_from_budget: pick(p.exclude_from_budget, src?.exclude_from_budget, false),
+    tags: pick(p.tags, src?.tags, []),
+    status: pick(p.status, src?.status, 'cleared'),
+    goal_id: pick(p.goal_id, src ? src.goal_id : undefined, null),
+    group_id: pick(p.group_id, src ? src.group_id : undefined, null),
+  };
+}
+
+// ─── saving ─────────────────────────────────────────────────────────────────
+
 /** Today keeps the exact moment; another day keeps the current clock time on that day. */
-function occurredAt(date: string, today: string, timeZone: string): string {
-  if (date === today) return new Date().toISOString();
-  const now = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
-  return zonedToUtc(date, now, timeZone).toISOString();
+function occurredAt(date: string, today: string, timeZone: string, now: Date): string {
+  if (date === today) return now.toISOString();
+  const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now);
+  return zonedToUtc(date, clock, timeZone).toISOString();
 }
 
 /** Payee memory: the next time this payee is typed, its category and mode come with it. */
-function rememberPayee(d: Draft): string | null {
+function rememberPayee(d: Draft, now: Date): string | null {
   const name = d.payee.trim();
   if (!name || d.kind === 'transfer') return null;
   const key = payeeKey(name);
   if (!key) return null;
-  const stamp = new Date().toISOString();
+  const stamp = now.toISOString();
   const existing = Object.values(useDB.getState().rows.payees).find((p) => !p.deleted_at && p.match_key === key);
   if (existing) {
     patch('payees', existing.id, { category_id: d.category_id, mode_id: d.mode_id, account_id: d.account_id, use_count: existing.use_count + 1, last_used_at: stamp });
@@ -46,15 +108,40 @@ function rememberPayee(d: Draft): string | null {
   return row.id;
 }
 
-export function saveDraft(d: Draft, opts: { today: string; timeZone: string; editId?: string }): Transaction {
+/** The first message from a filled slot that blocks Save, or null. */
+export function slotProblem(d: Draft): string | null {
+  for (const key of SLOT_KEYS) {
+    const slot = quickAddSlots[key];
+    const value = d.slots?.[key];
+    if (!slot?.validate || value === null || value === undefined) continue;
+    const message = slot.validate(value, d);
+    if (message) return message;
+  }
+  return null;
+}
+
+export interface SavedDraft {
+  txn: Transaction;
+  /** The transaction as it was before an edit; null for a new one. */
+  before: Transaction | null;
+  /** Every row written with it (the transaction first). */
+  entries: Entries;
+  /** Rows that did not exist before this save (what Undo takes away). */
+  created: Array<[TableName, string]>;
+}
+
+export function saveDraft(d: Draft, opts: { today: string; timeZone: string; editId?: string; now?: Date }): SavedDraft {
   const state = useDB.getState();
-  const payee_id = rememberPayee(d);
+  const now = opts.now ?? new Date();
+  const base = state.profile?.base_currency ?? 'INR';
+  const payee_id = rememberPayee(d, now);
+  const rate = d.currency === base ? 1 : (d.fx_rate ?? 1);
   const fields = {
     kind: d.kind,
     amount: d.amount,
     currency: d.currency,
-    fx_rate: 1,
-    amount_base: d.amount,
+    fx_rate: rate,
+    amount_base: d.currency === base ? d.amount : convert(d.amount, rate, d.currency, base),
     account_id: d.account_id,
     to_account_id: d.kind === 'transfer' ? d.to_account_id : null,
     to_amount: null,
@@ -63,37 +150,73 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
     payee: d.payee.trim() || null,
     mode_id: d.kind === 'transfer' ? null : d.mode_id,
     note: d.note.trim() || null,
+    tags: (d.tags ?? []).map((t) => t.trim()).filter(Boolean),
+    status: d.status ?? 'cleared',
     exclude_from_budget: d.exclude_from_budget,
+    goal_id: d.goal_id ?? null,
+    group_id: d.group_id ?? null,
   };
+
+  const before = opts.editId ? (state.rows.transactions[opts.editId] ?? null) : null;
   let txn: Transaction;
-  if (opts.editId && state.rows.transactions[opts.editId]) {
-    const before = state.rows.transactions[opts.editId];
-    const occurred_at = txnDate(before, opts.timeZone) === d.date ? before.occurred_at : occurredAt(d.date, opts.today, opts.timeZone);
-    patch('transactions', opts.editId, { ...fields, occurred_at });
-    txn = useDB.getState().rows.transactions[opts.editId];
+  if (before) {
+    // Editing keeps the moment unless the date changed, and counts as reviewing an inbox row.
+    const occurred_at = txnDate(before, opts.timeZone) === d.date ? before.occurred_at : occurredAt(d.date, opts.today, opts.timeZone, now);
+    txn = { ...before, ...fields, occurred_at, needs_review: false };
   } else {
     txn = {
       ...rowBase(),
       ...fields,
-      occurred_at: occurredAt(d.date, opts.today, opts.timeZone),
-      tags: [],
-      status: 'cleared',
+      to_amount: null,
+      occurred_at: occurredAt(d.date, opts.today, opts.timeZone, now),
       needs_review: false,
       source: 'manual',
       recurring_id: null,
-      goal_id: null,
-      group_id: null,
       paid_by_person_id: null,
       my_share: null,
       dedupe_key: null,
       meta: {},
     };
-    put('transactions', txn);
   }
-  // Remember the account and mode for next time.
+
+  // Slots shape the transaction and add rows; everything is written together.
+  const extra: Entries = [];
+  const slotKeys: SlotKey[] = [];
+  for (const key of SLOT_KEYS) {
+    const slot = quickAddSlots[key];
+    const value = d.slots?.[key];
+    if (!slot || value === null || value === undefined) continue;
+    slotKeys.push(key);
+    if (slot.patchTxn) txn = { ...txn, ...slot.patchTxn(value, txn) };
+  }
+  for (const key of slotKeys) {
+    const slot = quickAddSlots[key]!;
+    if (slot.rows) extra.push(...slot.rows(d.slots![key], txn));
+  }
+  const entries: Entries = [['transactions', txn], ...extra];
+  putAll(entries);
+
+  // Remember the account and mode for next time (expenses only: transfers and income differ).
   const settings = state.profile?.settings ?? {};
   if (d.kind === 'expense' && (settings.default_account_id !== d.account_id || settings.default_mode_id !== d.mode_id)) {
     patchProfile({ settings: { ...settings, default_account_id: d.account_id, default_mode_id: d.mode_id } });
   }
-  return txn;
+
+  const rows = state.rows;
+  const created = entries
+    .filter(([table, row]) => !(rows[table] as Record<string, unknown>)[row.id])
+    .map(([table, row]): [TableName, string] => [table, row.id]);
+  return { txn, before, entries, created };
+}
+
+/** Undo for a save: remove a new transaction and what came with it, or put an edited one back. */
+export function undoSaved(saved: SavedDraft): void {
+  if (saved.before) put('transactions', saved.before);
+  else remove('transactions', saved.txn.id);
+  for (const [table, id] of saved.created) {
+    if (table === 'transactions') continue;
+    // Children that cascade with the transaction are already gone; only the rest need removing.
+    const row = (useDB.getState().rows[table] as Record<string, { deleted_at: string | null } | undefined>)[id];
+    if (row && !row.deleted_at) remove(table, id);
+  }
 }

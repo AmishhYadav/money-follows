@@ -16,12 +16,17 @@ export interface QuickAddPrefill {
   mode_id?: string | null;
   payee?: string | null;
   note?: string | null;
+  tags?: string[];
+  status?: 'cleared' | 'pending';
+  exclude_from_budget?: boolean;
   /** ISO instant. */
   occurred_at?: string;
   goal_id?: string | null;
   group_id?: string | null;
   /** Edit this transaction instead of adding a new one. */
   editId?: string;
+  /** Start from this transaction's values, as a new one dated today (slots may copy its split or lines). */
+  duplicateOf?: string;
 }
 
 interface QuickAddState {
@@ -40,3 +45,20 @@ export function openQuickAdd(prefill: QuickAddPrefill | null = null) {
 export function closeQuickAdd() {
   useQuickAdd.setState({ open: false });
 }
+
+// ─── the row that was just added ────────────────────────────────────────────
+// After the record flight lands, the new row washes in its category colour. Lists ask `useIsFresh`.
+
+const useFreshStore = create<{ ids: Record<string, true> }>(() => ({ ids: {} }));
+
+export function markFresh(id: string, ms = 2600) {
+  useFreshStore.setState((s) => ({ ids: { ...s.ids, [id]: true } }));
+  setTimeout(() => {
+    useFreshStore.setState((s) => {
+      const { [id]: _gone, ...rest } = s.ids;
+      return { ids: rest };
+    });
+  }, ms);
+}
+
+export const useIsFresh = (id: string): boolean => useFreshStore((s) => s.ids[id] === true);
