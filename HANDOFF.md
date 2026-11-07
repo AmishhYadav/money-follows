@@ -1,12 +1,14 @@
 # Money Follows: session handoff
 
-Last updated 2026-11-07 (wave 2 integrated, verified and at the wave 2 hold point). **Read this first, then continue from "Next steps".**
+Last updated 2026-11-07 (Wave 2 integrated & verified; Wave 3 subagents G, H, I code written and stopped; see `WAVE3_STATUS.md` for the full Wave 3 inventory and integration checklist). **Read this first and `WAVE3_STATUS.md`, then continue from "Next steps".**
 
 ## Status
 
-**Wave 2 is built, reviewed, integrated and verified (2026-11-07). Waiting at the wave 2 hold point** before wave 3 (G capture/rules/import, H Claude connector, I trust/notifications/settings). Nothing is deployed; Vercel is not linked; nothing pushed this session.
+**Wave 2 is built, reviewed, integrated and verified (2026-11-07). Wave 3 subagents (G, H, I) have written their core modules, server handlers, screens, and test suites on disk (`447c6bc`–`391a339`) and were stopped before final lead wiring.** See `WAVE3_STATUS.md` for the complete file-by-file inventory and the 4-step checklist to finish Wave 3 wiring. Nothing is deployed; Vercel is not linked; nothing pushed this session.
 
-Checks after Wave 2 integration: typecheck clean on all Wave 1 + Wave 2 modules, **539 passing tests in 30 files**, `npx -y deno check api/index.ts` clean, Vite production build green (89 precache entries), and integrated visual QA across 16 routes on iPhone light/dark and Mac (48 screen renders, **0 console/page errors**).
+Checks:
+- **Wave 1 + Wave 2:** typecheck clean, **539 passing tests in 30 files**, `deno check` clean, Vite production build green (89 precache entries), visual QA across 16 routes on iPhone light/dark and Mac (48 renders, 0 console/page errors).
+- **Wave 3 (in progress):** **608 passing tests across 34 passing test files** (including `tests/core-notifications.test.ts` 19/19, `tests/mcp.test.ts` 16/16, `tests/claude.test.ts` 10/10, `tests/lock.test.ts` 6/6, `tests/settings.test.ts` 6/6). Remaining: add `fold`/`cleanPayee`/`isISODate`/`todayISO` exports to lead-owned `text.ts`/`dates.ts`/`types.ts` for Agent G's modules, align Agent G's UI screen imports, and wire Wave 3 routes in `routes.tsx`, `LockGate` in `App.tsx`, and `mcp`/`capture` in `api/index.ts` (detailed in `WAVE3_STATUS.md`).
 
 ### Wave 2 summary (`79c4f8b` agents D/E/F + lead integration)
 - **D People, splits, groups & public share pages:** `src/features/people/**` (`PeopleScreen`, `PersonScreen`, `SettleScreen`, `SettleSheet`, `PersonSheet`, `ShareSheet`, `OwedSlot`, `quickadd.tsx` for `split` and `lines`), `src/features/groups/**` (`GroupsScreen`, `GroupScreen`, `GroupSheet`), `src/features/share/SharedBalance.tsx` (public `/s/:token`), `supabase/functions/api/{share,shareserve}.ts`, core `{splits,simplify,upi,qr,sharepage}.ts`.
