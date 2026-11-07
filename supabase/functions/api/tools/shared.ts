@@ -33,6 +33,7 @@ import type {
   TransactionLine,
   TxnKind,
   TxnSource,
+  TransactionKind,
 } from '../../_shared/core/types.ts';
 
 export interface UserDataset {
@@ -401,23 +402,33 @@ export interface RuleCandidate {
   needs_review?: boolean;
 }
 
-function toRuleTarget(candidate: RuleCandidate): RuleTarget {
+function toRuleTarget(candidate: RuleCandidate): RuleTarget | null {
+  if (candidate.kind === 'transfer' || candidate.kind === 'adjustment') return null;
   return {
     ...candidate,
+    kind: candidate.kind as TransactionKind,
     payee: candidate.payee ?? undefined,
     note: candidate.note ?? undefined,
   };
 }
 
 export function matchesRule(rule: Rule, tx: RuleCandidate): boolean {
-  return coreMatchRule(rule, toRuleTarget(tx));
+  const target = toRuleTarget(tx);
+  return target ? coreMatchRule(rule, target) : false;
 }
 
 export function applyRulesToCandidate<T extends RuleCandidate>(
   rules: readonly Rule[],
   candidate: T,
 ): { result: T; matchedRuleIds: string[] } {
-  const applied = coreApplyRules([...rules], toRuleTarget(candidate));
+  const target = toRuleTarget(candidate);
+  if (!target) {
+    return {
+      result: { ...candidate, tags: [...(candidate.tags ?? [])] } as T,
+      matchedRuleIds: [],
+    };
+  }
+  const applied = coreApplyRules([...rules], target);
   return {
     result: {
       ...candidate,

@@ -1211,7 +1211,7 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       for (const row of first.data.transactions) {
         expect(row.needs_review).toBe(true);
         expect(row.source).toBe('claude');
-        expect(row.dedupe_key).toMatch(/^tx:/);
+        expect(row.dedupe_key).toMatch(/^fp:/);
       }
       // Rule "Zomato → Dining Out" auto-applied category and tag
       expect(first.data.transactions[0].category_name).toBe('Dining Out');
@@ -1224,6 +1224,125 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       expect(retry.isError).toBe(false);
       expect(retry.data.added_count).toBe(0);
       expect(retry.data.skipped_duplicate_count).toBe(2);
+    });
+
+    it('keeps same-fingerprint purchases from different accounts separate', async () => {
+      const res = await callTool(db, 'add_transactions', {
+        items: [
+          {
+            kind: 'expense',
+            amount: 1200,
+            payee: 'Blue Tokai',
+            date: '2026-03-10',
+            account: 'ICICI Credit Card',
+          },
+        ],
+      });
+
+      expect(res.isError).toBe(false);
+      expect(res.data.added_count).toBe(1);
+      expect(res.data.skipped_duplicate_count).toBe(0);
+      expect(res.data.transactions[0].account_id).toBe(ACC_CARD_ID);
+      expect(res.data.transactions[0].dedupe_key).toMatch(/^fp:/);
+    });
+
+    it('uses core rule priority tie-breaking when applying rules to new transactions', async () => {
+      const baseRule = {
+        user_id: USER_A,
+        enabled: true,
+        priority: 30,
+        match: 'all',
+        conditions: [{ field: 'payee', op: 'contains', value: 'Cafe' }],
+        applied_count: 0,
+        created_at: '2026-01-02T00:00:00.000Z',
+        updated_at: '2026-01-02T00:00:00.000Z',
+        deleted_at: null,
+      };
+      // Insert in reverse ID order; core sorts ties by ID, while the old MCP copy
+      // depended on input order.
+      db.tables.rules.push(
+        { ...baseRule, id: 'rule-z-mcp', name: 'Z wins', actions: { payee: 'Z Cafe' } },
+        { ...baseRule, id: 'rule-a-mcp', name: 'A first', actions: { payee: 'A Cafe' } },
+      );
+
+      const res = await callTool(db, 'add_transactions', {
+        items: [{ amount: 25, payee: 'Corner Cafe', date: '2026-03-20' }],
+      });
+
+      expect(res.isError).toBe(false);
+      expect(res.data.transactions[0].payee).toBe('Z Cafe');
+    });
+
+    it('rejects unsupported foreign-currency transaction, split, planning, and account-change writes', async () => {
+      const base = db.tables.accounts.find((account) => account.id === ACC_HDFC_ID)!;
+      db.tables.accounts.push({
+        ...base,
+        id: 'ac-usd-travel',
+        name: 'Travel USD',
+        currency: 'USD',
+      });
+
+      const beforeTxns = db.tables.transactions.length;
+      const beforeGoals = db.tables.goals.length;
+      const beforeRecurrings = db.tables.recurrings.length;
+
+      const add = await callTool(db, 'add_transactions', {
+        items: [{ amount: 25, payee: 'Cafe', account: 'Travel USD' }],
+      });
+      expect(add.isError).toBe(true);
+      expect(add.rawText).toContain('uses USD');
+
+      const split = await callTool(db, 'add_split', {
+        amount: 25,
+        account: 'Travel USD',
+        participants: [{ person: 'Aarav', shares: 1 }],
+      });
+      expect(split.isError).toBe(true);
+      expect(split.rawText).toContain('uses USD');
+
+      const goal = await callTool(db, 'create_goal', {
+        name: 'USD trip',
+        target: 100,
+        account: 'Travel USD',
+      });
+      expect(goal.isError).toBe(true);
+      expect(goal.rawText).toContain('uses USD');
+
+      const recurring = await callTool(db, 'add_recurring', {
+        name: 'USD bill',
+        amount: 25,
+        account: 'Travel USD',
+      });
+      expect(recurring.isError).toBe(true);
+      expect(recurring.rawText).toContain('uses USD');
+
+      const move = await callTool(db, 'update_transactions', {
+        updates: [{ id: 'tx-uncat-1', account: 'Travel USD' }],
+      });
+      expect(move.isError).toBe(true);
+      expect(move.rawText).toContain('preserve its recorded FX value');
+
+      expect(db.tables.transactions).toHaveLength(beforeTxns);
+      expect(db.tables.goals).toHaveLength(beforeGoals);
+      expect(db.tables.recurrings).toHaveLength(beforeRecurrings);
+      expect(db.tables.transactions.find((row) => row.id === 'tx-uncat-1')?.account_id).toBe(
+        ACC_HDFC_ID,
+      );
+    });
+
+    it('retains multiple same-day identical statement rows and makes the replay idempotent', async () => {
+      const batch = [
+        { amount: 75, payee: 'Tea Shop', date: '2026-03-21' },
+        { amount: 75, payee: 'Tea Shop', date: '2026-03-21' },
+      ];
+      const first = await callTool(db, 'add_transactions', { items: batch });
+      expect(first.isError).toBe(false);
+      expect(first.data.added_count).toBe(2);
+
+      const replay = await callTool(db, 'add_transactions', { items: batch });
+      expect(replay.isError).toBe(false);
+      expect(replay.data.added_count).toBe(0);
+      expect(replay.data.skipped_duplicate_count).toBe(2);
     });
 
     it('update_transactions batch-categorises and approves items without touching other users', async () => {

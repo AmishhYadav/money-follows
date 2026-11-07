@@ -127,8 +127,8 @@ describe('amount privacy and base-currency safety', () => {
     expect(privateExpressionText('₹42,500', true, false)).toBe('₹42,500');
     expect(quickAddSpokenAmount(42_500, 'INR', true, true)).toBe('Amount hidden');
     expect(quickAddSpokenAmount(0, 'INR', true, true)).toBe('Amount hidden');
-    expect(privateMoneyText(42_500, 'INR', 'indian', false)).toContain('42,500');
-    expect(spokenAmountText(42_500, 'INR', false)).not.toBe('Amount hidden');
+    expect(privateMoneyText(42_500, 'INR', 'indian', false)).toBe('₹425');
+    expect(spokenAmountText(42_500, 'INR', false)).toBe('425 rupees');
   });
 
   it('allows changing base only when no unconverted base-denominated history exists', () => {

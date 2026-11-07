@@ -62,17 +62,17 @@ function OwedPersonLink({ person, balance }: { person: Person; balance: number }
   const currency = useBaseCurrency();
   const hideAmounts = usePrefs((s) => s.hideAmounts);
   return (
-            <Link
-              to={`/people/${person.id}`}
-              aria-label={`${person.name}, ${balanceWord(balance)} ${spokenAmountText(Math.abs(balance), currency, hideAmounts)}`}
-              className="flex min-h-[56px] items-center gap-3 px-4 py-1.5 transition-colors duration-150 active:bg-press"
-            >
-              <PersonAvatar person={person} size={34} />
-              <span className="min-w-0 flex-1 truncate text-body">{person.name}</span>
-              <span className="shrink-0 text-right" aria-hidden>
-                <BalanceAmount balance={balance} size="body" />
-                <span className="block text-footnote text-ink-2">{balanceWord(balance)}</span>
-              </span>
-            </Link>
+    <Link
+      to={`/people/${person.id}`}
+      aria-label={`${person.name}, ${balanceWord(balance)} ${spokenAmountText(Math.abs(balance), currency, hideAmounts)}`}
+      className="flex min-h-[56px] items-center gap-3 px-4 py-1.5 transition-colors duration-150 active:bg-press"
+    >
+      <PersonAvatar person={person} size={34} />
+      <span className="min-w-0 flex-1 truncate text-body">{person.name}</span>
+      <span className="shrink-0 text-right" aria-hidden>
+        <BalanceAmount balance={balance} size="body" />
+        <span className="block text-footnote text-ink-2">{balanceWord(balance)}</span>
+      </span>
+    </Link>
   );
 }
