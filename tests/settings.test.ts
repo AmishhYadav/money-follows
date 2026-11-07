@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   convertCurrencyMinor,
   type FxRow,
@@ -6,8 +6,64 @@ import {
   lookupFxRate,
 } from '../src/features/settings/fx';
 import { computeDataCounts } from '../src/features/settings/DataSettings';
-import { useDataStore } from '../src/data/store';
-import {
+import { emptyRows } from '../src/data/store';
+
+vi.mock('../supabase/functions/_shared/server.ts', () => ({
+  adminClient: () => {
+    throw new Error('no real client in tests');
+  },
+  json: (data: unknown, init: ResponseInit = {}) => new Response(JSON.stringify(data), init),
+  safeEqual: (a: string, b: string) => a === b,
+  secret: async () => null,
+  serverError: () => new Response('{}', { status: 500 }),
+  vapidKeys: async () => ({}),
+}));
+
+type Admin = unknown;
+interface Due {
+  key: string;
+  title: string;
+  body: string;
+  url: string;
+  tag: string;
+}
+interface Ctx {
+  admin: Admin;
+  userId: string;
+  profile: {
+    id: string;
+    timezone: string;
+    base_currency: string;
+    month_start_day: number;
+    number_format: 'indian';
+    settings: Record<string, unknown>;
+  };
+  now: { date: string; minutes: number; weekday: 1 | 2 | 3 | 4 | 5 | 6 | 7 };
+  nowMs: number;
+  sent: ReadonlySet<string>;
+}
+type Kind = (ctx: Ctx) => Promise<Due[]>;
+
+interface TickWaveIModule {
+  dailyNudgeAt(settings: Record<string, unknown>): number;
+  lowBalanceThreshold(settings: Record<string, unknown>): number | Readonly<Record<string, number>>;
+  dueFor(ctx: Ctx, kinds?: Kind[]): Promise<Due[]>;
+  syncFxRates(
+    admin: Admin,
+    nowMs: number,
+    fetchFn?: typeof fetch,
+  ): Promise<{ day: string; count: number; skipped?: boolean }>;
+  budgetsKind: Kind;
+  lowBalanceKind: Kind;
+  cardDueKind: Kind;
+  dailyNudgeKind: Kind;
+  weeklyDigestKind: Kind;
+  monthlyRecapKind: Kind;
+  capturesKind: Kind;
+}
+
+const TICK = '../supabase/functions/api/tick.ts';
+const {
   budgetsKind,
   capturesKind,
   cardDueKind,
@@ -18,9 +74,8 @@ import {
   lowBalanceThreshold,
   monthlyRecapKind,
   syncFxRates,
-  type TickContext,
   weeklyDigestKind,
-} from '../supabase/functions/api/tick';
+} = (await import(/* @vite-ignore */ TICK)) as TickWaveIModule;
 
 const sampleRows: FxRow[] = [
   { day: '2026-11-05', base: 'USD', quote: 'INR', rate: 84.0 },
@@ -59,19 +114,26 @@ describe('FX rate lookup and conversion', () => {
 
 describe('computeDataCounts', () => {
   it('separates live rows from Recently deleted rows across synced tables', () => {
-    const store = useDataStore.getState();
-    store.clearAll();
-    store.ensureLocalDefaults();
-    const counts = computeDataCounts(useDataStore.getState());
-    expect(counts.accounts).toBeGreaterThan(0);
-    expect(counts.categories).toBeGreaterThan(0);
-    expect(counts.recentlyDeleted).toBe(0);
+    const rows = emptyRows();
+    rows.accounts = {
+      a1: { id: 'a1', user_id: 'u', deleted_at: null } as never,
+      a2: { id: 'a2', user_id: 'u', deleted_at: '2026-11-01T00:00:00Z' } as never,
+    };
+    rows.transactions = {
+      t1: { id: 't1', user_id: 'u', deleted_at: null } as never,
+      t2: { id: 't2', user_id: 'u', deleted_at: null } as never,
+    };
+    const counts = computeDataCounts({ rows });
+    expect(counts.accounts).toBe(1);
+    expect(counts.transactions).toBe(2);
+    expect(counts.recentlyDeleted).toBe(1);
+    expect(counts.totalLive).toBe(3);
   });
 });
 
 // ─── tick Wave I kinds & FX sync ────────────────────────────────────────────
 
-type Row = Record<string, any>;
+type Row = Record<string, unknown>;
 
 class FakeDb {
   tables: Record<string, Row[]> = {
@@ -104,7 +166,7 @@ class FakeDb {
       return { data: out.map((r) => ({ ...r })), error: null };
     };
 
-    const builder: any = {
+    const builder = {
       select: () => builder,
       upsert: (rows: Row | Row[]) => {
         op = 'upsert';
@@ -124,12 +186,12 @@ class FakeDb {
         filters.push((r) => s.has(r[col]));
         return builder;
       },
-      gte: (col: string, val: any) => {
-        filters.push((r) => r[col] >= val);
+      gte: (col: string, val: string) => {
+        filters.push((r) => String(r[col] ?? '') >= val);
         return builder;
       },
-      lte: (col: string, val: any) => {
-        filters.push((r) => r[col] <= val);
+      lte: (col: string, val: string) => {
+        filters.push((r) => String(r[col] ?? '') <= val);
         return builder;
       },
       limit: (n: number) => {
@@ -137,7 +199,8 @@ class FakeDb {
         return builder;
       },
       // biome-ignore lint/suspicious/noThenProperty: Supabase query builder is thenable
-      then: (onFulfilled: any, onRejected: any) => run().then(onFulfilled, onRejected),
+      then: (onFulfilled: (v: { data: Row[] | null; error: null }) => unknown, onRejected?: (e: unknown) => unknown) =>
+        run().then(onFulfilled, onRejected),
     };
     return builder;
   }
@@ -151,9 +214,9 @@ function makeCtx(
   minutes = 9 * 60 + 5,
   weekday: 1 | 2 | 3 | 4 | 5 | 6 | 7 = 1,
   settings: Record<string, unknown> = {},
-): TickContext {
+): Ctx {
   return {
-    admin: db as any,
+    admin: db,
     userId: USER,
     profile: {
       id: USER,
@@ -279,11 +342,11 @@ describe('tick Wave I notification kinds & syncFxRates', () => {
     }) as unknown as typeof fetch;
 
     const nowMs = Date.parse('2026-11-07T01:00:00Z');
-    const first = await syncFxRates(db as any, nowMs, fakeFetch);
+    const first = await syncFxRates(db, nowMs, fakeFetch);
     expect(first).toEqual({ day: '2026-11-07', count: 4 });
     expect(db.tables.fx_rates).toHaveLength(4);
 
-    const second = await syncFxRates(db as any, nowMs + 60_000, fakeFetch);
+    const second = await syncFxRates(db, nowMs + 60_000, fakeFetch);
     expect(second).toEqual({ day: '2026-11-07', count: 0, skipped: true });
     expect(calls).toBe(1);
   });
