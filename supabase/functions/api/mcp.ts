@@ -50,7 +50,7 @@ export const SERVER_INSTRUCTIONS = [
   ' 1. Confirm before any bulk write (`add_transactions`, `update_transactions`). When importing a statement or receipt list, summarize the count and total first (or run `add_transactions` with `dry_run: true`) before writing.',
   ' 2. Never delete anything. No tool deletes transactions, categories, accounts, budgets, or notes.',
   ' 3. Everything Claude adds (`add_transactions`, `add_split`) goes to the user’s Inbox with `needs_review: true` and `source: "claude"` so the user stays in control.',
-  ' 4. Money units: tool inputs (`amount`, `target`, `starting_amount`) accept major currency units (e.g. `450` or `"450.50"` for ₹450.50, parsed via `parseAmount`) or explicit integer minor units via `*_minor` (100 paise = ₹1.00). Tool outputs include exact integer minor units (`Minor`) matching the app core directly alongside formatted strings (`₹450.50`).',
+  ' 4. Money units: tool inputs (`amount`, `target`, `starting_amount`) use the user’s base currency and accept major units (e.g. `450` or `"450.50"` for ₹450.50, parsed via `parseAmount`) or integer minor units via `*_minor` (100 paise = ₹1.00). Transaction, split, goal, and recurring writes reject accounts in another currency until a reliable FX rate is supplied. Tool outputs include exact integer minor units (`Minor`) matching the app core directly alongside formatted strings (`₹450.50`).',
   ' 5. When the user asks for a monthly review, spending audit, or written takeaway they want to keep in the app, call `save_insight` (`kind: "monthly_review"` or `"note"`).',
 ].join('');
 

@@ -24,7 +24,7 @@ import { ActionSheet, Sheet } from '@/ui/Sheet';
 import { toast } from '@/ui/Toast';
 import {
   deleteNoteWithUndo,
-  openClaude,
+  launchClaudePrompt,
   togglePinNote,
   useClaudeNotes,
   usePromptContext,
@@ -160,8 +160,7 @@ export function NoteReaderSheet({
   };
 
   const handleContinueInClaude = () => {
-    haptic('tick');
-    openClaude(
+    void launchClaudePrompt(
       `Look up my saved Money Follows insight "${note.title}" (id: ${note.id}) and help me follow up on it.`,
     );
   };
@@ -284,9 +283,7 @@ export function NotesList({
           subtitle="Opens Claude and saves the written review here"
           accessory={<ArrowUpRight size={16} weight="bold" className="text-ink-3" aria-hidden />}
           onClick={() => {
-            haptic('tick');
-            openClaude(buildMonthlyReviewPrompt(ctx));
-            toast('Opened in Claude');
+            void launchClaudePrompt(buildMonthlyReviewPrompt(ctx));
           }}
         />
       </Section>
