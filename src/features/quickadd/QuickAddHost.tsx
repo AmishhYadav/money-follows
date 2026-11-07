@@ -8,7 +8,7 @@ import { QuickAddForm } from './QuickAddSheet';
 export function QuickAddHost() {
   const { open, session, prefill } = useQuickAdd();
   return (
-    <Sheet open={open} onClose={closeQuickAdd} bare size="large">
+    <Sheet open={open} onClose={closeQuickAdd} bare size="large" ariaLabel="Quick Add">
       <QuickAddForm key={session} prefill={prefill} />
     </Sheet>
   );

@@ -17,6 +17,7 @@ import type { Category, Template, Transaction, TxnKind } from '@core/types.ts';
 import { useDB } from '@/data/store';
 import { useAccounts, useCategories, useLedger, useModes, useMoneyFormat, useNow, useTable, useTimeZone, useToday } from '@/data/hooks';
 import { haptic } from '@/lib/haptics';
+import { prefersReducedMotion } from '@/lib/platform';
 import { ActionSheet } from '@/ui/Sheet';
 import { Segmented, Switch } from '@/ui/Controls';
 import { CategoryIcon } from '@/ui/CategoryIcon';
@@ -391,7 +392,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
         {/* Amount */}
         <div className={`px-5 pt-2 pb-1 text-center ${nudge === 'amount' ? 'm-nudge' : ''}`}>
           <p
-            className={`num-display truncate leading-none ${expr ? (kind === 'income' ? 'text-income' : 'text-ink') : 'text-ink-3'}`}
+            className={`num-display max-w-full px-1 leading-tight [overflow-wrap:anywhere] ${expr ? (kind === 'income' ? 'text-income' : 'text-ink') : 'text-ink-3'}`}
             style={{ fontSize: exprText.length > 12 ? '2.25rem' : exprText.length > 8 ? '2.9rem' : '3.6rem' }}
             aria-live="polite"
             aria-label={amount ? amountLabel : 'Amount, empty'}
@@ -588,7 +589,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
               onClick={() => {
                 setMore((m) => !m);
                 // The panel opens above the keypad; bring it into view.
-                window.setTimeout(() => morePanel.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 80);
+                window.setTimeout(() => morePanel.current?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' }), 80);
               }}
               label="More options"
               pressed={more}

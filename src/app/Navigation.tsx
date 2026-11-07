@@ -266,7 +266,7 @@ export function Sidebar() {
           pressed.current = false;
         }}
         onClick={(e) => choose(i, e)}
-        className={`relative flex h-[38px] items-center gap-3 rounded-[10px] px-3 text-callout transition-colors duration-150 ${active ? 'font-semibold text-tint' : 'text-ink hover:bg-press'}`}
+        className={`relative flex min-h-[44px] items-center gap-3 rounded-[10px] px-3 text-callout transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tint ${active ? 'font-semibold text-tint' : 'text-ink hover:bg-press'}`}
       >
         <Glyph size={19} weight={active ? 'fill' : 'regular'} className={`relative ${active ? '' : 'text-ink-2'}`} aria-hidden />
         <span className="relative flex-1">{t.label}</span>
@@ -305,7 +305,7 @@ export function Sidebar() {
               <Link
                 key={a.id}
                 to={`/accounts/${a.id}`}
-                className={`flex h-[38px] items-center gap-2.5 rounded-[10px] px-3 text-subhead transition-colors duration-150 ${here ? 'bg-press' : 'hover:bg-press'}`}
+                className={`flex min-h-[44px] items-center gap-2.5 rounded-[10px] px-3 text-subhead transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tint ${here ? 'bg-press' : 'hover:bg-press'}`}
               >
                 <CategoryIcon icon={a.icon} color={a.color} size="xs" />
                 <span className="min-w-0 flex-1 truncate">{a.name}</span>

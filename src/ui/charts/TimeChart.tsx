@@ -76,13 +76,28 @@ export function TimeChart({
     );
   }
 
+  const series = useMemo(() => [{ id: 'v', fill: 'tint' as const, area: true, points: drawn.map((p) => ({ t: day(p.date), y: p.value })) }], [drawn]);
+  const xTicks = useMemo(() => {
+    const ticks = [0, 0.5, 1].map((f) => drawn[Math.round((drawn.length - 1) * f)]);
+    return ticks.filter((p, i, a) => a.findIndex((q) => q.date === p.date) === i).map((p) => ({ t: day(p.date), label: fmtDayMonth(p.date) }));
+  }, [drawn]);
+  const table = useMemo(
+    () => tableFrom(
+      `${name} over time`,
+      [
+        { label: 'Day', value: (p: TimePoint) => fmtDateShort(p.date) },
+        { label: 'Amount', value: (p: TimePoint) => money(p.value) },
+      ],
+      [...drawn].reverse().filter((p, i, a) => i === 0 || p.date !== a[i - 1].date),
+    ),
+    [name, money, drawn],
+  );
+
   const first = drawn[0];
   const last = drawn[drawn.length - 1];
   const change = last.value - first.value;
   const shownPoint = idx !== null ? drawn[idx] : last;
   const summary = `${name} is ${money(last.value)}, ${change === 0 ? 'the same as' : `${change > 0 ? 'up' : 'down'} ${money(Math.abs(change))} since`} ${fmtDayMonth(first.date)}.`;
-  const ticks = [0, 0.5, 1].map((f) => drawn[Math.round((drawn.length - 1) * f)]).filter((p, i, a) => a.findIndex((q) => q.date === p.date) === i);
-
   return (
     <div>
       <div className="mb-3 flex justify-end">
@@ -94,14 +109,7 @@ export function TimeChart({
       </div>
       <ChartFrame
         summary={summary}
-        table={tableFrom(
-          `${name} over time`,
-          [
-            { label: 'Day', value: (p: TimePoint) => fmtDateShort(p.date) },
-            { label: 'Amount', value: (p: TimePoint) => money(p.value) },
-          ],
-          [...drawn].reverse().filter((p, i, a) => i === 0 || p.date !== a[i - 1].date),
-        )}
+        table={table}
         readout={
           <div>
             <p className="text-subhead text-ink-2">{idx !== null ? fmtDateShort(shownPoint.date) : name}</p>
@@ -115,8 +123,8 @@ export function TimeChart({
         }
       >
         <LineArea
-          series={[{ id: 'v', fill: 'tint', area: true, points: drawn.map((p) => ({ t: day(p.date), y: p.value })) }]}
-          xTicks={ticks.map((p) => ({ t: day(p.date), label: fmtDayMonth(p.date) }))}
+          series={series}
+          xTicks={xTicks}
           active={idx}
           onActive={setActive}
           label={`${name} over time`}

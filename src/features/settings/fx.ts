@@ -272,7 +272,7 @@ export function useFxRate(from: Currency, date?: LocalDate, to?: Currency): UseF
     }
   }, [sourceCurrency, target, rows.length, refresh]);
 
-  const resolved = useMemo((): Omit<UseFxRateResult, 'loading' | 'refresh'> => {
+  const resolved = useMemo((): Omit<UseFxRateResult, 'loading' | 'refresh' | 'refreshError'> => {
     if (sourceCurrency === target) {
       return { rate: 1, day: date ?? null, source: 'identity' };
     }

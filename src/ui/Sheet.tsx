@@ -37,6 +37,8 @@ export interface SheetProps {
   open: boolean;
   onClose: () => void;
   title?: ReactNode;
+  /** Accessible name when the sheet hides its visual header. */
+  ariaLabel?: string;
   /** Left header action, usually Cancel. */
   leading?: ReactNode;
   /** Right header action, usually Done/Add. */
@@ -99,7 +101,7 @@ function speedOf(trail: Drag['trail'], now: number) {
   return b.t > a.t ? (b.y - a.y) / (b.t - a.t) : 0;
 }
 
-export function Sheet({ open, onClose, title, leading, trailing, size = 'auto', bare, children }: SheetProps) {
+export function Sheet({ open, onClose, title, ariaLabel, leading, trailing, size = 'auto', bare, children }: SheetProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const scrim = useRef<HTMLDivElement>(null);
@@ -124,7 +126,7 @@ export function Sheet({ open, onClose, title, leading, trailing, size = 'auto', 
 
   // A sheet that is closing keeps showing what it showed: the parent has usually cleared its state
   // by then, and an empty sheet sliding away would look broken.
-  const live = { title, leading, trailing, size, bare, children };
+  const live = { title, ariaLabel, leading, trailing, size, bare, children };
   const held = useRef(live);
   if (open) held.current = live;
   const view = held.current;
@@ -434,7 +436,8 @@ export function Sheet({ open, onClose, title, leading, trailing, size = 'auto', 
   return createPortal(
     <dialog
       ref={dialog}
-      aria-labelledby={view.title ? titleId : undefined}
+      aria-labelledby={view.title && !view.bare ? titleId : undefined}
+      aria-label={view.ariaLabel ?? (view.bare && typeof view.title === 'string' ? view.title : undefined)}
       className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none overflow-hidden border-0 bg-transparent p-0 text-ink backdrop:bg-transparent"
       onCancel={(e) => {
         e.preventDefault();
@@ -542,7 +545,7 @@ export function ActionSheet({
   actions: Action[];
 }) {
   return (
-    <Sheet open={open} onClose={onClose} bare>
+    <Sheet open={open} onClose={onClose} bare ariaLabel={title ?? 'Actions'}>
       <div className="px-3 pb-3">
         {title || message ? (
           <div className="px-3 pt-1 pb-3 text-center">

@@ -2,7 +2,7 @@
 // inline grid of likely categories with "All categories" under it; `CategorySheet` is the full list
 // (parents with their children), usable on its own.
 
-import { useMemo } from 'react';
+import { useMemo, useRef, type KeyboardEvent } from 'react';
 import { SquaresFour } from '@phosphor-icons/react';
 import type { Category, CategoryKind } from '@core/types.ts';
 import { useCategories } from '@/data/hooks';
@@ -28,6 +28,7 @@ export function CategoryPicker({
 }) {
   const categories = useCategories();
   const [all, setAll] = useState(false);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const pool = useMemo(() => categories.filter((c) => c.kind === kind), [categories, kind]);
   const byId = useMemo(() => new Map(pool.map((c) => [c.id, c])), [pool]);
 
@@ -38,6 +39,28 @@ export function CategoryPicker({
     const chosen = byId.get(value);
     return chosen ? [...ranked.slice(0, 7), chosen] : ranked;
   }, [suggestions, pool, byId, value]);
+
+  const moveTo = (index: number) => {
+    const option = shown[index];
+    if (!option) return;
+    haptic();
+    onChange(option.id);
+    optionRefs.current[index]?.focus();
+  };
+
+  const onOptionKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next: number | null = null;
+    if (event.key === 'ArrowRight') next = index + 1 < shown.length ? index + 1 : 0;
+    else if (event.key === 'ArrowLeft') next = index > 0 ? index - 1 : shown.length - 1;
+    else if (event.key === 'ArrowDown') next = Math.min(shown.length - 1, index + 4);
+    else if (event.key === 'ArrowUp') next = Math.max(0, index - 4);
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = shown.length - 1;
+    if (next !== null) {
+      event.preventDefault();
+      moveTo(next);
+    }
+  };
 
   return (
     <div className={`px-3 pt-4 ${nudge ? 'm-nudge' : ''}`} role="radiogroup" aria-label="Category">
@@ -50,12 +73,15 @@ export function CategoryPicker({
               type="button"
               role="radio"
               aria-checked={on}
+              tabIndex={on || (!value && shown[0]?.id === c.id) ? 0 : -1}
               data-c={c.color}
+              ref={(el) => { optionRefs.current[shown.indexOf(c)] = el; }}
+              onKeyDown={(event) => onOptionKeyDown(event, shown.indexOf(c))}
               onClick={() => {
                 haptic();
-                onChange(on ? null : c.id);
+                onChange(c.id);
               }}
-              className={`flex flex-col items-center gap-1.5 rounded-[16px] px-1 py-2 transition-colors duration-150 ${on ? 'bg-[var(--c-soft)]' : 'active:bg-press'}`}
+              className={`flex min-h-[44px] flex-col items-center gap-1.5 rounded-[16px] px-1 py-2 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-tint ${on ? 'bg-[var(--c-soft)]' : 'active:bg-press'}`}
             >
               <span className={`rounded-[13px] p-[2px] transition-shadow duration-150 ${on ? 'shadow-[0_0_0_2px_var(--c)]' : ''}`}>
                 <CategoryIcon icon={c.icon} color={c.color} size="md" />
