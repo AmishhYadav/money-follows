@@ -9,7 +9,6 @@ import type {
   RuleCondition,
   Transaction,
   TransactionKind,
-  TransactionKind,
   TransactionSource,
   UUID,
 } from './types.ts';
@@ -273,7 +272,20 @@ export function previewRuleBatch(rules: Rule[], transactions: Transaction[]): Ru
     // Adjustment rows are not rule targets. Keep the type assertion local to this
     // boundary after excluding them; Transaction.kind deliberately includes the
     // adjustment-only storage kind while RuleTarget does not.
-    const res = applyRules(rules, { ...txn, kind: txn.kind as TransactionKind });
+    const res = applyRules(rules, {
+      id: txn.id,
+      kind: txn.kind as TransactionKind,
+      amount: txn.amount,
+      account_id: txn.account_id,
+      category_id: txn.category_id,
+      mode_id: txn.mode_id,
+      payee: txn.payee ?? '',
+      note: txn.note ?? '',
+      tags: txn.tags,
+      source: txn.source,
+      needs_review: txn.needs_review,
+      exclude_from_budget: txn.exclude_from_budget,
+    });
     if (res.matchedRuleIds.length === 0 || res.changedFields.length === 0) continue;
 
     const before: Partial<Transaction> = {};

@@ -471,7 +471,7 @@ export function ShortcutsScreen() {
             leading={<Icon name="filter" size={18} />}
             title="Categorisation rules"
             subtitle="Auto-assign categories, tags, and review status on incoming captures"
-            onClick={() => nav('/rules')}
+            onClick={() => nav('/settings/rules')}
             chevron
           />
         </List>

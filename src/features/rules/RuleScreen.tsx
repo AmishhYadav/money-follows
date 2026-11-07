@@ -26,7 +26,7 @@ export function RuleScreen() {
           title="This rule does not exist"
           body="It may have been deleted."
           action={
-            <Button variant="secondary" size="sm" onClick={() => nav('/rules')}>
+            <Button variant="secondary" size="sm" onClick={() => nav('/settings/rules')}>
               Back to rules
             </Button>
           }
@@ -54,9 +54,9 @@ export function RuleScreen() {
     >
       <RuleEditorForm
         initialRule={existingRule ?? null}
-        onCancel={() => nav('/rules')}
-        onSaved={() => nav('/rules')}
-        onDeleted={() => nav('/rules')}
+        onCancel={() => nav('/settings/rules')}
+        onSaved={() => nav('/settings/rules')}
+        onDeleted={() => nav('/settings/rules')}
       />
 
       {existingRule && (

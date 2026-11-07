@@ -8,6 +8,7 @@ import {
   isValidPin,
   lockoutDelayMs,
   setRelockMinutes,
+  shouldShowCover,
   shouldRelock,
   useLockStore,
   verifyPasscode,
@@ -95,6 +96,14 @@ describe('lockout backoff and relock timing', () => {
 
     setRelockMinutes(15);
     expect(useLockStore.getState().relockMinutes).toBe(15);
+  });
+});
+
+describe('app-switcher cover', () => {
+  it('obeys the cover toggle independently of passcode lock', () => {
+    expect(shouldShowCover(false, true)).toBe(false);
+    expect(shouldShowCover(true, true)).toBe(true);
+    expect(shouldShowCover(true, false)).toBe(false);
   });
 });
 

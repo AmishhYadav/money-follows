@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { Card, Pill, Empty, Amount, Button, Sheet } from '../capture/feature-ui';
-import { useAccounts, useCategories, useModes } from '@/data/hooks';
-import { formatDateShort } from '@core/dates';
+import { useAccounts, useCategories, useModes, useProfile } from '@/data/hooks';
+import { localDateOf } from '@core/dates';
 import type { RuleBatchChange } from '@core/rules';
 import { commitRuleBatch } from './data';
 
@@ -23,6 +23,7 @@ export function ApplyPreview({
   const categories = useCategories();
   const accounts = useAccounts();
   const modes = useModes();
+  const profile = useProfile();
 
   const catMap = useMemo(() => {
     const m = new Map<string, string>();
@@ -109,7 +110,7 @@ export function ApplyPreview({
                       {c.after.payee ?? t.payee ?? 'Entry'}
                     </div>
                     <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
-                      {formatDateShort(t.date)}
+                      {new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${localDateOf(t.occurred_at, profile?.timezone ?? 'UTC')}T12:00:00Z`))}
                       {t.note ? ` · ${t.note}` : ''}
                     </div>
                   </div>

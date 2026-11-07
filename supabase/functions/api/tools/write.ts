@@ -53,6 +53,7 @@ import {
   resolveGroup,
   resolveMode,
   resolvePerson,
+  requireAccountCurrency,
 } from './shared.ts';
 
 const VALID_KINDS: readonly TxnKind[] = ['expense', 'income', 'transfer', 'adjustment'];
@@ -257,6 +258,7 @@ export const writeTools: Tool[] = [
         if (!account) {
           throw new ToolError(`items[${i}]: could not resolve account.`);
         }
+        requireAccountCurrency(account, ds.currency, `items[${i}].account`);
 
         let toAccountId: string | null = null;
         if (kindRaw === 'transfer') {
@@ -268,6 +270,7 @@ export const writeTools: Tool[] = [
           if (!toAcc) {
             throw new ToolError(`items[${i}]: to_account "${toAccRef}" not found.`);
           }
+          requireAccountCurrency(toAcc, ds.currency, `items[${i}].to_account`);
           if (toAcc.id === account.id) {
             throw new ToolError(
               `items[${i}]: transfer source and destination accounts must differ.`,
@@ -319,25 +322,29 @@ export const writeTools: Tool[] = [
           }
         }
 
-        const fpBase = `${txDate}:${kindRaw}:${Math.abs(amount)}:${finalPk || 'unknown'}`;
-        const occ = (fingerprintCountsInBatch.get(fpBase) ?? 0) + 1;
-        fingerprintCountsInBatch.set(fpBase, occ);
-
-        const dedupeKey = buildDedupeKey({
+        const accountId = ruled.account_id ?? account.id;
+        const dedupeInput = {
+          accountId,
           explicitKey: explicitDedupe,
           date: txDate,
           kind: kindRaw,
           amount,
-          payee: finalPayee ?? noteRaw ?? 'item',
-          occurrence: explicitDedupe ? 1 : occ,
-        });
+          payee: finalPayee,
+          note: noteRaw,
+        };
+        const baseDedupeKey = buildDedupeKey(dedupeInput);
+        const occ = (fingerprintCountsInBatch.get(baseDedupeKey) ?? 0) + 1;
+        fingerprintCountsInBatch.set(baseDedupeKey, occ);
+        const dedupeKey = buildDedupeKey({ ...dedupeInput, occurrence: occ });
 
         const dup = findExistingDuplicate(workingExisting, ds.timeZone, {
           dedupe_key: dedupeKey,
           date: txDate,
           kind: kindRaw,
           amount,
-          payee: finalPayee ?? '',
+          account_id: accountId,
+          payee: finalPayee,
+          note: noteRaw,
           occurrence: occ,
         });
 
@@ -363,7 +370,7 @@ export const writeTools: Tool[] = [
           currency: account.currency || ds.currency,
           fx_rate: 1,
           amount_base: amount,
-          account_id: ruled.account_id ?? account.id,
+          account_id: accountId,
           to_account_id: toAccountId,
           to_amount: null,
           category_id: kindRaw === 'transfer' ? null : (ruled.category_id ?? null),
@@ -637,6 +644,11 @@ export const writeTools: Tool[] = [
         if (spec.account !== undefined && spec.account !== null) {
           const acc = resolveAccount(ds.accounts, spec.account);
           if (!acc) throw new ToolError(`Account "${spec.account}" not found.`);
+          if (acc.currency !== existing.currency) {
+            throw new ToolError(
+              `Transaction "${existing.id}" uses ${existing.currency}; choose an account in ${existing.currency} to preserve its recorded FX value.`,
+            );
+          }
           patch.account_id = acc.id;
         }
 
@@ -1110,6 +1122,7 @@ export const writeTools: Tool[] = [
       if (!account) {
         throw new ToolError('No account available to record the split expense.');
       }
+      requireAccountCurrency(account, ds.currency, 'account');
 
       const mode = resolveMode(
         ds.modes,
@@ -1269,11 +1282,13 @@ export const writeTools: Tool[] = [
       const myShare = myShareOf(draft, total);
       const rowsForShares = shareRows(draft, total);
       const dedupeKey = buildDedupeKey({
+        accountId: account.id,
         explicitKey: text(a.dedupe_key, 'dedupe_key', { optional: true }),
         date: txDate,
         kind: 'expense',
         amount: total,
         payee: payeeRaw,
+        note: noteRaw,
       });
 
       const existingDup = findExistingDuplicate(ds.transactions, ds.timeZone, {
@@ -1281,7 +1296,9 @@ export const writeTools: Tool[] = [
         date: txDate,
         kind: 'expense',
         amount: total,
+        account_id: paidByPersonId ? null : account.id,
         payee: payeeRaw,
+        note: noteRaw,
       });
 
       const personById = new Map(peoplePool.map((p) => [p.id, p]));

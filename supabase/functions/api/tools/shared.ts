@@ -2,9 +2,11 @@
 // for the Money Follows MCP tools.
 
 import { ToolError, type ToolContext } from '../toolkit.ts';
+import { dedupeKey as coreDedupeKey, isDuplicate as coreIsDuplicate } from '../../_shared/core/dedupe.ts';
 import { formatMoney, parseAmount } from '../../_shared/core/money.ts';
-import { looseIncludes, payeeKey } from '../../_shared/core/text.ts';
-import { isLocalDate, localDateOf, zonedNow, zonedToUtc } from '../../_shared/core/dates.ts';
+import { applyRules as coreApplyRules, matchRule as coreMatchRule, type RuleTarget } from '../../_shared/core/rules.ts';
+import { looseIncludes } from '../../_shared/core/text.ts';
+import { isLocalDate, zonedNow, zonedToUtc } from '../../_shared/core/dates.ts';
 import type {
   Account,
   Budget,
@@ -25,8 +27,6 @@ import type {
   Profile,
   Recurring,
   Rule,
-  RuleActions,
-  RuleCondition,
   Settlement,
   Share,
   Transaction,
@@ -195,6 +195,15 @@ export function optDate(v: unknown, field: string): LocalDate | null {
 
 export function dateToOccurredAt(date: LocalDate, timeZone: string): string {
   return zonedToUtc(date, '12:00', timeZone).toISOString();
+}
+
+/** Reject writes whose amount units cannot be represented safely by the tool. */
+export function requireAccountCurrency(account: Account, expected: Currency, label: string): void {
+  if (account.currency !== expected) {
+    throw new ToolError(
+      `${label} uses ${account.currency}; Claude tools currently accept ${expected} amounts only. Choose an account in ${expected}.`,
+    );
+  }
 }
 
 /**
@@ -375,7 +384,7 @@ export function resolveGroup(
 }
 
 // ---------------------------------------------------------------------------
-// Rules & Dedupe adapter (coordinates with Agent G's rules.ts / dedupe.ts seam)
+// Rules & dedupe adapters. Behavior is delegated to the shared core modules.
 // ---------------------------------------------------------------------------
 
 export interface RuleCandidate {
@@ -392,123 +401,59 @@ export interface RuleCandidate {
   needs_review?: boolean;
 }
 
-export function evaluateRuleCondition(cond: RuleCondition, tx: RuleCandidate): boolean {
-  const { field, op, value } = cond;
-
-  if (field === 'amount') {
-    const amt = Math.abs(tx.amount);
-    if (op === 'gt' && typeof value === 'number') return amt > value;
-    if (op === 'lt' && typeof value === 'number') return amt < value;
-    if (op === 'between' && Array.isArray(value) && value.length === 2) {
-      const [lo, hi] = value;
-      return amt >= Math.min(lo, hi) && amt <= Math.max(lo, hi);
-    }
-    if ((op === 'equals' || op === 'is') && typeof value === 'number') return amt === value;
-    return false;
-  }
-
-  if (field === 'kind' || field === 'source' || field === 'account' || field === 'mode' || field === 'category') {
-    const raw =
-      field === 'kind'
-        ? tx.kind
-        : field === 'source'
-          ? tx.source
-          : field === 'account'
-            ? tx.account_id
-            : field === 'mode'
-              ? tx.mode_id
-              : tx.category_id;
-    const actual = fold(String(raw ?? ''));
-    const target = fold(String(value ?? ''));
-    return op === 'equals' || op === 'is' ? actual === target : actual.includes(target);
-  }
-
-  const rawField = field === 'payee' ? (tx.payee ?? '') : field === 'note' ? (tx.note ?? '') : '';
-  const hay = fold(rawField);
-  const needle = fold(String(value ?? ''));
-  if (!needle) return false;
-
-  switch (op) {
-    case 'contains':
-      return hay.includes(needle);
-    case 'equals':
-    case 'is':
-      return hay === needle;
-    case 'starts_with':
-      return hay.startsWith(needle);
-    case 'ends_with':
-      return hay.endsWith(needle);
-    default:
-      return false;
-  }
+function toRuleTarget(candidate: RuleCandidate): RuleTarget {
+  return {
+    ...candidate,
+    payee: candidate.payee ?? undefined,
+    note: candidate.note ?? undefined,
+  };
 }
 
 export function matchesRule(rule: Rule, tx: RuleCandidate): boolean {
-  if (!rule.enabled || !rule.conditions || rule.conditions.length === 0) return false;
-  if (rule.match === 'any') {
-    return rule.conditions.some((c) => evaluateRuleCondition(c, tx));
-  }
-  return rule.conditions.every((c) => evaluateRuleCondition(c, tx));
+  return coreMatchRule(rule, toRuleTarget(tx));
 }
 
 export function applyRulesToCandidate<T extends RuleCandidate>(
   rules: readonly Rule[],
   candidate: T,
 ): { result: T; matchedRuleIds: string[] } {
-  const sorted = [...rules]
-    .filter((r) => r.enabled)
-    .sort((a, b) => a.priority - b.priority);
-
-  const out: T = {
-    ...candidate,
-    tags: [...(candidate.tags ?? [])],
+  const applied = coreApplyRules([...rules], toRuleTarget(candidate));
+  return {
+    result: {
+      ...candidate,
+      ...applied.target,
+      payee: applied.target.payee ?? null,
+      note: applied.target.note ?? null,
+    } as T,
+    matchedRuleIds: applied.matchedRuleIds,
   };
-  const matchedRuleIds: string[] = [];
-
-  for (const rule of sorted) {
-    if (!matchesRule(rule, out)) continue;
-    matchedRuleIds.push(rule.id);
-    const act: RuleActions = rule.actions ?? {};
-    if (act.category_id && !out.category_id) out.category_id = act.category_id;
-    if (act.payee) out.payee = act.payee;
-    if (act.mode_id && !out.mode_id) out.mode_id = act.mode_id;
-    if (act.account_id && !out.account_id) out.account_id = act.account_id;
-    if (typeof act.exclude_from_budget === 'boolean') {
-      out.exclude_from_budget = act.exclude_from_budget;
-    }
-    if (act.mark_reviewed === true) {
-      out.needs_review = false;
-    }
-    if (Array.isArray(act.tags_add) && act.tags_add.length > 0) {
-      const tagSet = new Set(out.tags ?? []);
-      for (const t of act.tags_add) {
-        const clean = fold(t).replace(/^#/, '');
-        if (clean) tagSet.add(clean);
-      }
-      out.tags = [...tagSet];
-    }
-  }
-
-  return { result: out, matchedRuleIds };
 }
 
 /**
  * Generates a deterministic deduplication key for a transaction.
  */
 export function buildDedupeKey(input: {
+  accountId: string | null;
   explicitKey?: string | null;
   date: LocalDate;
   kind: TxnKind;
   amount: Minor;
-  payee: string;
+  payee?: string | null;
+  note?: string | null;
   occurrence?: number;
 }): string {
-  if (input.explicitKey && input.explicitKey.trim()) {
-    return `ref:${fold(input.explicitKey.trim())}`;
-  }
-  const pk = payeeKey(input.payee) || 'unknown';
-  const occ = input.occurrence && input.occurrence > 1 ? `#${input.occurrence}` : '';
-  return `tx:${input.date}:${input.kind}:${Math.abs(input.amount)}:${pk}${occ}`;
+  const reference = input.explicitKey?.trim();
+  return coreDedupeKey({
+    // Prefix short references so the core's reference normalizer accepts them.
+    bankRef: reference ? `mcp-${reference}` : null,
+    accountId: input.accountId,
+    amount: input.amount,
+    direction: input.kind === 'adjustment' ? 'debit' : input.kind,
+    date: input.date,
+    payee: input.payee,
+    note: input.note,
+    occurrence: input.occurrence,
+  });
 }
 
 /**
@@ -522,28 +467,28 @@ export function findExistingDuplicate(
     date: LocalDate;
     kind: TxnKind;
     amount: Minor;
-    payee: string;
+    account_id: string | null;
+    payee?: string | null;
+    note?: string | null;
     occurrence?: number;
   },
 ): Transaction | null {
-  const byKey = existing.find((t) => !t.deleted_at && t.dedupe_key === candidate.dedupe_key);
-  if (byKey) return byKey;
+  const kind = candidate.kind === 'adjustment' ? undefined : candidate.kind;
+  const suppressContentMatch = candidate.kind === 'adjustment';
+  const coreCandidate = {
+    dedupe_key: candidate.dedupe_key,
+    date: candidate.date,
+    kind,
+    amount: candidate.amount,
+    account_id: candidate.account_id,
+    payee: suppressContentMatch ? null : candidate.payee,
+    note: suppressContentMatch ? null : candidate.note,
+  };
 
-  const pk = payeeKey(candidate.payee);
-  if (!pk) return null;
+  const matchingRows = existing.filter((row) => coreIsDuplicate(coreCandidate, [row], timeZone));
+  const exact = matchingRows.find((row) => row.dedupe_key === candidate.dedupe_key);
+  if (exact) return exact;
 
-  const sameFingerprint = existing.filter(
-    (t) =>
-      !t.deleted_at &&
-      localDateOf(t.occurred_at, timeZone) === candidate.date &&
-      t.kind === candidate.kind &&
-      Math.abs(t.amount) === Math.abs(candidate.amount) &&
-      payeeKey(t.payee ?? '') === pk,
-  );
-
-  const occ = candidate.occurrence ?? 1;
-  if (sameFingerprint.length >= occ) {
-    return sameFingerprint[occ - 1] ?? sameFingerprint[0] ?? null;
-  }
-  return null;
+  const occurrence = candidate.occurrence ?? 1;
+  return matchingRows.length >= occurrence ? matchingRows[occurrence - 1] ?? null : null;
 }

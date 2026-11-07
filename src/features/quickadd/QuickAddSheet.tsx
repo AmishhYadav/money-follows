@@ -17,6 +17,7 @@ import type { Category, Template, Transaction, TxnKind } from '@core/types.ts';
 import { useDB } from '@/data/store';
 import { useAccounts, useCategories, useLedger, useModes, useMoneyFormat, useNow, useTable, useTimeZone, useToday } from '@/data/hooks';
 import { haptic } from '@/lib/haptics';
+import { usePrefs } from '@/lib/prefs';
 import { prefersReducedMotion } from '@/lib/platform';
 import { ActionSheet } from '@/ui/Sheet';
 import { Segmented, Switch } from '@/ui/Controls';
@@ -32,6 +33,7 @@ import { Keypad } from './Keypad';
 import { CategoryPicker } from './CategoryPicker';
 import { AccountChip, AccountSheet, Chip, CurrencyChip, DateChip, ModeChip } from './Chips';
 import { useFxRate } from '@/features/settings/fx';
+import { privateMoneyText, spokenAmountText } from '@/features/settings/privacy';
 import { ReceiptsField, TagsField, type PendingReceipt } from './MoreFields';
 import { attachReceipt } from './receipts';
 import { prefillFromTemplate, removeTemplate, saveTemplate, templateName, useTemplates } from './templates';
@@ -104,6 +106,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
   const payees = useTable('payees');
   const templates = useTemplates();
   const money = useMoneyText();
+  const hideAmounts = usePrefs((s) => s.hideAmounts);
 
   // The starting values, resolved once per open.
   const [{ draft: start, editing, source }] = useState(() => {
@@ -281,9 +284,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
         .catch(() => toast('A receipt could not be added. Open the transaction to try again.', { tone: 'error' }));
     }
     const cat = categoryId ? catMap.get(categoryId) : undefined;
-    const sign = kind === 'income' ? '+' : kind === 'expense' ? '−' : '';
-    const amountLabel = formatMoney(amount, { currency, format: fmt.format });
-    const label = `${sign}${amountLabel}${cat ? ` · ${cat.name}` : ''}`;
+    const amountLabel = privateMoneyText(amount, currency, fmt.format, hideAmounts);
     if (editing) {
       closeQuickAdd();
       markFresh(txn.id);
@@ -356,7 +357,13 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
 
   const exprText = expr ? displayExpr(expr, fmt.format) : '0';
   const symbol = formatMoney(0, { currency, format: fmt.format }).replace(/[\d.,\s]/g, '');
-  const amountLabel = amount ? formatMoney(amount, { currency, format: fmt.format }) : '';
+  const amountLabel = amount ? privateMoneyText(amount, currency, fmt.format, hideAmounts) : '';
+  const displayedAmount = hideAmounts && expr ? '••••' : exprText;
+  const spokenAmount = amount
+    ? spokenAmountText(amount, currency, hideAmounts)
+    : hideAmounts && expr
+      ? 'Amount hidden'
+      : 'Amount, empty';
   const convertedAmount = amount && fxRate ? convert(amount, fxRate, currency, fmt.currency) : 0;
   const wantedKind = kind === 'income' ? 'income' : 'expense';
   const split = quickAddSlots.split;
@@ -399,10 +406,10 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
             className={`num-display max-w-full px-1 leading-tight [overflow-wrap:anywhere] ${expr ? (kind === 'income' ? 'text-income' : 'text-ink') : 'text-ink-3'}`}
             style={{ fontSize: exprText.length > 12 ? '2.25rem' : exprText.length > 8 ? '2.9rem' : '3.6rem' }}
             aria-live="polite"
-            aria-label={amount ? amountLabel : 'Amount, empty'}
+            aria-label={spokenAmount}
           >
             <span className="mr-[0.04em] inline-block align-[0.36em] text-[0.5em] font-semibold">{symbol}</span>
-            {exprText}
+            {displayedAmount}
           </p>
           <p className="mt-1 min-h-5 text-subhead text-ink-2" role={needsFxRate ? (fx.loading ? 'status' : 'alert') : nudge === 'amount' ? 'alert' : undefined}>
             {needsFxRate

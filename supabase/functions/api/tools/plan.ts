@@ -32,6 +32,7 @@ import {
   resolveAccount,
   resolveCategory,
   resolveMode,
+  requireAccountCurrency,
 } from './shared.ts';
 
 const VALID_FREQS: readonly Freq[] = ['daily', 'weekly', 'monthly', 'yearly'];
@@ -350,6 +351,7 @@ export const planTools: Tool[] = [
       const targetDate = optDate(a.target_date, 'target_date');
       const accRef = text(a.account, 'account', { optional: true });
       const account = accRef ? resolveAccount(ds.accounts, accRef) : null;
+      if (account) requireAccountCurrency(account, ds.currency, 'account');
       const emoji = text(a.emoji, 'emoji', { max: 40, optional: true });
       const rawColor = text(a.color, 'color', { max: 20, optional: true });
       const color: ColorName =
@@ -541,6 +543,7 @@ export const planTools: Tool[] = [
       if (!account) {
         throw new ToolError('No account available for recurring rule.');
       }
+      requireAccountCurrency(account, ds.currency, 'account');
 
       let toAccountId: string | null = null;
       if (kind === 'transfer') {
@@ -548,6 +551,7 @@ export const planTools: Tool[] = [
         if (!toAccRef) throw new ToolError('to_account is required when kind is "transfer".');
         const toAcc = resolveAccount(ds.accounts, toAccRef);
         if (!toAcc) throw new ToolError(`to_account "${toAccRef}" not found.`);
+        requireAccountCurrency(toAcc, ds.currency, 'to_account');
         toAccountId = toAcc.id;
       }
 

@@ -7,12 +7,13 @@ import { Link, useParams } from 'react-router';
 import { ArrowDownLeft, ArrowUpRight, HandCoins, PaperPlaneTilt, PencilSimple, Receipt } from '@phosphor-icons/react';
 import { localDateOf } from '@core/dates.ts';
 import { fmtDayMonth, fmtRelativeDay } from '@core/format.ts';
-import { spokenMoney } from '@core/money.ts';
+import { spokenAmountText } from '@/features/settings/privacy';
 import type { PersonEntry, PersonEntryKind } from '@core/people.ts';
 import type { Group, Person } from '@core/types.ts';
 import { useBaseCurrency, useTable, useTimeZone, useToday } from '@/data/hooks';
 import { remove, restore } from '@/data/store';
 import { haptic } from '@/lib/haptics';
+import { usePrefs } from '@/lib/prefs';
 import { Amount } from '@/ui/Amount';
 import { Button, IconButton } from '@/ui/Button';
 import { Screen } from '@/ui/Screen';
@@ -191,6 +192,7 @@ function LedgerRow({ entry: e, person, groups, owes, onOpen }: { entry: PersonEn
   const tz = useTimeZone();
   const today = useToday();
   const currency = useBaseCurrency();
+  const hideAmounts = usePrefs((s) => s.hideAmounts);
   const name = firstName(person.name);
   const date = localDateOf(e.at, tz);
   const settlement = e.source === 'settlement';
@@ -199,7 +201,7 @@ function LedgerRow({ entry: e, person, groups, owes, onOpen }: { entry: PersonEn
   const overdue = e.kind === 'lent' && !!e.due_on && e.due_on < today && owes;
   const second = [fmtRelativeDay(date, today), settlement ? e.label : null, groupName, e.due_on ? (overdue ? `Overdue since ${fmtDayMonth(e.due_on)}` : `Due ${fmtDayMonth(e.due_on)}`) : null].filter(Boolean).join(' · ');
   const Icon = settlement ? (e.kind === 'received' || e.kind === 'borrowed' ? ArrowDownLeft : e.kind === 'lent' || e.kind === 'paid' ? ArrowUpRight : HandCoins) : Receipt;
-  const label = `${title}, ${EFFECT[e.kind]} ${spokenMoney(Math.abs(e.amount), currency)}, ${second}`;
+  const label = `${title}, ${EFFECT[e.kind]} ${spokenAmountText(Math.abs(e.amount), currency, hideAmounts)}, ${second}`;
 
   const body = (
     <>
@@ -229,4 +231,3 @@ function LedgerRow({ entry: e, person, groups, owes, onOpen }: { entry: PersonEn
     </Link>
   );
 }
-

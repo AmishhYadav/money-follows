@@ -119,6 +119,11 @@ export function convertCurrencyMinor(amount: Minor, from: Currency, to: Currency
   return convert(amount, rate, from, to);
 }
 
+/** Existing base-denominated rows cannot be safely revalued without recording their old currency. */
+export function canChangeBaseCurrency(current: string, next: string, hasUnconvertedHistory: boolean): boolean {
+  return current.toUpperCase() === next.toUpperCase() || !hasUnconvertedHistory;
+}
+
 const FX_CACHE_KEY = 'mf:fx-cache';
 
 function readCachedRows(): FxRow[] {

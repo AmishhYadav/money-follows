@@ -57,7 +57,7 @@ const FOUR_STEPS = [
     step: '4',
     title: 'Send to Money Follows',
     detail:
-      'Select New Blank Automation → add "Get Contents of URL", paste the SMS endpoint URL below, set Method to POST, and add JSON key "sms" set to Shortcut Input.',
+      'Select New Blank Automation → add "Get Contents of URL", paste the SMS endpoint URL below, set Method to POST, add JSON key "sms" set to Shortcut Input, and add Authorization: Bearer plus your shortcut key in Headers.',
   },
 ];
 
@@ -75,10 +75,7 @@ export function SmsSetup() {
     }
   }, [keyState]);
 
-  const smsUrl = useMemo(
-    () => captureEndpointUrls(keyState?.key).smsUrl,
-    [keyState?.key],
-  );
+  const smsUrl = useMemo(() => captureEndpointUrls().smsUrl, []);
 
   const parsed = useMemo(() => parseSms(sampleSms), [sampleSms]);
   const hashPreview = useMemo(

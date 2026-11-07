@@ -8,8 +8,8 @@ import { parseQuickText } from '@core/quicktext';
 import { parseSms } from '@core/sms';
 import { applyRules, matchPayeeMemory } from '@core/rules';
 import { fold } from '@core/text';
-import { todayISO, type LocalDate } from '@core/dates';
-import type { Account, PaymentMode, Transaction, UUID } from '@core/types';
+import { todayISO } from '@core/dates';
+import type { Account, LocalDate, PaymentMode, Transaction, UUID } from '@core/types';
 
 const STORAGE_KEY = 'mf:shortcut';
 

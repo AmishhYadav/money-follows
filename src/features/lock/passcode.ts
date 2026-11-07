@@ -128,6 +128,11 @@ export function shouldRelock(hiddenAtMs: number | null, nowMs: number, relockMin
   return nowMs - hiddenAtMs >= thresholdMs;
 }
 
+/** The app-switcher cover follows its own setting, regardless of whether passcode lock is enabled. */
+export function shouldShowCover(hidden: boolean, coverEnabled: boolean): boolean {
+  return hidden && coverEnabled;
+}
+
 function normalizeConfig(parsed: Partial<LockConfig>): LockConfig {
   const relock = RELOCK_OPTIONS.includes(parsed.relockMinutes as RelockMinutes)
     ? (parsed.relockMinutes as RelockMinutes)

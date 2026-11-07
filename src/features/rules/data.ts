@@ -1,6 +1,6 @@
 // Store mutations, human-readable summaries, and batch rule application.
 
-import { useDB, put, putAll, patch, remove, restore, rowBase, type TableRow } from '@/data/store';
+import { useDB, put, putAll, patch, remove, restore, rowBase } from '@/data/store';
 import { previewRuleBatch, sortRules, type RuleBatchChange } from '@core/rules';
 import { formatMoney } from '@core/money';
 import type { Account, Category, PaymentMode, Rule, RuleActions, RuleCondition, Transaction, UUID } from '@core/types';

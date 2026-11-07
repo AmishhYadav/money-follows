@@ -6,9 +6,10 @@ import { useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { CaretRight, HandCoins, Plus } from '@phosphor-icons/react';
 import { owedTotals } from '@core/people.ts';
-import { spokenMoney } from '@core/money.ts';
+import { spokenAmountText } from '@/features/settings/privacy';
 import type { Person } from '@core/types.ts';
 import { useBaseCurrency } from '@/data/hooks';
+import { usePrefs } from '@/lib/prefs';
 import { Amount } from '@/ui/Amount';
 import { Button, IconButton } from '@/ui/Button';
 import { Section } from '@/ui/List';
@@ -40,6 +41,7 @@ export function PeopleScreen() {
   const sections = useMemo(() => sortBalances(listed, balances), [listed, balances]);
   const totals = useMemo(() => owedTotals(new Map(listed.map((p) => [p.id, balances.get(p.id) ?? 0]))), [listed, balances]);
   const currency = useBaseCurrency();
+  const hideAmounts = usePrefs((s) => s.hideAmounts);
   const open = totals.owedToMe > 0 || totals.iOwe > 0;
 
   return (
@@ -67,7 +69,7 @@ export function PeopleScreen() {
           </EmptyCard>
         ) : (
           <>
-            <section className="hero p-5" aria-label={open ? `You are owed ${spokenMoney(totals.owedToMe, currency)}. You owe ${spokenMoney(totals.iOwe, currency)}.` : 'All square'}>
+            <section className="hero p-5" aria-label={open ? `You are owed ${spokenAmountText(totals.owedToMe, currency, hideAmounts)}. You owe ${spokenAmountText(totals.iOwe, currency, hideAmounts)}.` : 'All square'}>
               {open ? (
                 <div className="grid grid-cols-2 gap-4">
                   <div>
@@ -161,11 +163,12 @@ export function PeopleScreen() {
 
 function PersonRow({ person, balance }: { person: Person; balance: number }) {
   const currency = useBaseCurrency();
+  const hideAmounts = usePrefs((s) => s.hideAmounts);
   const word = balanceWord(balance);
   return (
     <Link
       to={`/people/${person.id}`}
-      aria-label={balance === 0 ? `${person.name}, settled` : `${person.name}, ${word} ${spokenMoney(Math.abs(balance), currency)}`}
+      aria-label={balance === 0 ? `${person.name}, settled` : `${person.name}, ${word} ${spokenAmountText(Math.abs(balance), currency, hideAmounts)}`}
       className="row flex min-h-[60px] items-center gap-3 pr-4 pl-4 text-left transition-colors duration-150 hover:bg-press/60 active:bg-press"
       onClick={() => (document.documentElement.dataset.nav = 'push')}
     >

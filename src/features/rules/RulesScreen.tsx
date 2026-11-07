@@ -111,7 +111,7 @@ export function RulesScreen() {
                     accounts,
                     categories,
                     modes,
-                    currency: profile?.currency ?? 'INR',
+                    currency: profile?.base_currency ?? 'INR',
                   }),
                 )
                 .join(rule.match === 'any' ? ' OR ' : ' AND ');

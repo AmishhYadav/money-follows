@@ -64,13 +64,13 @@ describe('core/dedupe — SHA-256, smsHash, dedupeKey, and duplicate detection',
   it('detects duplicates by dedupe_key, sms_hash, or matching (date, amount, kind, payee)', () => {
     const existing: Pick<
       Transaction,
-      'dedupe_key' | 'meta' | 'amount' | 'date' | 'kind' | 'account_id' | 'payee' | 'note' | 'deleted_at'
+      'dedupe_key' | 'meta' | 'amount' | 'occurred_at' | 'kind' | 'account_id' | 'payee' | 'note' | 'deleted_at'
     >[] = [
       {
         dedupe_key: 'upi:431211223344',
         meta: { sms_hash: 'hash-abc' },
         amount: 24000,
-        date: '2026-11-07',
+        occurred_at: '2026-11-07T12:00:00.000Z',
         kind: 'expense',
         account_id: 'acct-1' as UUID,
         payee: 'Swiggy',

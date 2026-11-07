@@ -4,8 +4,9 @@ import { Link } from 'react-router';
 import { CaretRight } from '@phosphor-icons/react';
 import { plural } from '@core/format.ts';
 import type { Group } from '@core/types.ts';
-import { spokenMoney } from '@core/money.ts';
+import { spokenAmountText } from '@/features/settings/privacy';
 import { useBaseCurrency } from '@/data/hooks';
+import { usePrefs } from '@/lib/prefs';
 import { BalanceAmount, balanceWord } from '../people/parts';
 import { myNetIn, useGroupSummary } from './data';
 
@@ -20,12 +21,13 @@ export function GroupPlate({ group, size = 36 }: { group: Pick<Group, 'emoji' | 
 export function GroupRow({ group, members }: { group: Group; members: number }) {
   const summary = useGroupSummary(group.id);
   const currency = useBaseCurrency();
+  const hideAmounts = usePrefs((s) => s.hideAmounts);
   const net = myNetIn(summary);
   const word = net === 0 ? (summary.txns.length ? 'settled' : 'no expenses yet') : balanceWord(net) === 'owes you' ? 'you are owed' : 'you owe';
   return (
     <Link
       to={`/groups/${group.id}`}
-      aria-label={`${group.name}, ${plural(members + 1, 'person', 'people')}, ${net === 0 ? word : `${word} ${spokenMoney(Math.abs(net), currency)}`}`}
+      aria-label={`${group.name}, ${plural(members + 1, 'person', 'people')}, ${net === 0 ? word : `${word} ${spokenAmountText(Math.abs(net), currency, hideAmounts)}`}`}
       className="row flex min-h-[60px] items-center gap-3 pr-4 pl-4 text-left transition-colors duration-150 hover:bg-press/60 active:bg-press"
       onClick={() => (document.documentElement.dataset.nav = 'push')}
     >

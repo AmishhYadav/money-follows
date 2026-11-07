@@ -5,14 +5,12 @@ import { parseCsv, serializeCsv, type CsvColumnMapping, type CsvParseResult, typ
 import { applyRules, matchPayeeMemory } from '@core/rules';
 import { isDuplicate } from '@core/dedupe';
 import { minorDigits } from '@core/money';
-import { localDateOf, type LocalDate } from '@core/dates';
+import { localDateOf } from '@core/dates';
 import { fold } from '@core/text';
-import type { Profile, Rule, Transaction, UUID } from '@core/types';
+import type { LocalDate, Profile, Rule, Transaction, UUID } from '@core/types';
 
 export const BACKUP_SCHEMA_VERSION = 1;
 
-const values = <K extends TableName>(table: K): TableRow[K][] =>
-  Object.values(useDB.getState().rows[table]);
 const active = <T extends { deleted_at: string | null }>(rows: T[]) => rows.filter((row) => !row.deleted_at);
 
 export interface ImportPreviewItem {

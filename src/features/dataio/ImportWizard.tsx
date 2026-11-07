@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Screen, Section, Card, Pill, Empty, SelectField, Button, Amount, Icon } from '../capture/feature-ui';
 import { TextArea } from '@/ui/Controls';
-import { useAccounts, useCategories } from '@/data/hooks';
+import { useAccounts, useCategories, useProfile } from '@/data/hooks';
 import {
   CSV_PRESETS,
   detectCsvPreset,
@@ -11,7 +11,6 @@ import {
   type CsvColumnMapping,
   type CsvPresetId,
 } from '@core/csv';
-import { formatDateShort } from '@core/dates';
 import type { UUID } from '@core/types';
 import {
   commitCsvImport,
@@ -36,13 +35,14 @@ export function ImportWizard() {
   const nav = useNavigate();
   const accounts = useAccounts().filter((a) => !a.archived);
   const categories = useCategories();
+  const profile = useProfile();
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [preset, setPreset] = useState<CsvPresetId>('bank_generic');
   const [rawCsv, setRawCsv] = useState<string>('');
   const [fileName, setFileName] = useState<string | null>(null);
   const [defaultAccountId, setDefaultAccountId] = useState<string>(
-    () => accounts.find((a) => a.is_default)?.id ?? accounts[0]?.id ?? '',
+    () => profile?.settings.default_account_id ?? accounts[0]?.id ?? '',
   );
   const [mappingOverrides, setMappingOverrides] = useState<Partial<CsvColumnMapping>>({});
   const [items, setItems] = useState<ImportPreviewItem[]>([]);
@@ -468,7 +468,7 @@ export function ImportWizard() {
                             color: 'var(--ink-secondary)',
                           }}
                         >
-                          {formatDateShort(item.row.date)}
+                          {new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${item.row.date}T12:00:00Z`))}
                           {item.categoryId
                             ? ` · ${catMap.get(item.categoryId) ?? 'Categorised'}`
                             : ' · Uncategorised'}

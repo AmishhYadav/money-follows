@@ -7,18 +7,18 @@ import {
   useModes,
 } from '@/data/hooks';
 import { matchRule } from '@core/rules';
-import { parseMajorToMinor, minorToMajorString } from '@core/money';
+import { formatMoney, parseAmount } from '@core/money';
 import type {
   Rule,
   RuleActions,
   RuleCondition,
-  RuleConditionField,
-  RuleConditionOp,
+  RuleField,
+  RuleOp,
   UUID,
 } from '@core/types';
 import { deleteRule, saveRule, type RuleDraft } from './data';
 
-const FIELD_OPTIONS: Array<{ value: RuleConditionField; label: string }> = [
+const FIELD_OPTIONS: Array<{ value: RuleField; label: string }> = [
   { value: 'payee', label: 'Payee' },
   { value: 'note', label: 'Note' },
   { value: 'amount', label: 'Amount' },
@@ -29,21 +29,21 @@ const FIELD_OPTIONS: Array<{ value: RuleConditionField; label: string }> = [
   { value: 'category', label: 'Category' },
 ];
 
-const TEXT_OPS: Array<{ value: RuleConditionOp; label: string }> = [
+const TEXT_OPS: Array<{ value: RuleOp; label: string }> = [
   { value: 'contains', label: 'contains' },
   { value: 'equals', label: 'equals' },
   { value: 'starts_with', label: 'starts with' },
   { value: 'ends_with', label: 'ends with' },
 ];
 
-const AMOUNT_OPS: Array<{ value: RuleConditionOp; label: string }> = [
+const AMOUNT_OPS: Array<{ value: RuleOp; label: string }> = [
   { value: 'lt', label: 'is less than' },
   { value: 'gt', label: 'is greater than' },
   { value: 'equals', label: 'equals' },
   { value: 'between', label: 'is between' },
 ];
 
-function opsForField(field: RuleConditionField): Array<{ value: RuleConditionOp; label: string }> {
+function opsForField(field: RuleField): Array<{ value: RuleOp; label: string }> {
   if (field === 'amount') return AMOUNT_OPS;
   if (field === 'account' || field === 'mode' || field === 'source' || field === 'kind' || field === 'category') {
     return [{ value: 'is', label: 'is' }];
@@ -143,7 +143,22 @@ export function RuleEditorForm({
       match,
       conditions: validConditions,
     };
-    return transactions.filter((t) => matchRule(candidateRule, t)).length;
+    return transactions.filter((t) => {
+      if (t.kind !== 'expense' && t.kind !== 'income') return false;
+      return matchRule(candidateRule, {
+        kind: t.kind,
+        amount: t.amount,
+        account_id: t.account_id,
+        category_id: t.category_id,
+        mode_id: t.mode_id,
+        payee: t.payee ?? '',
+        note: t.note ?? '',
+        tags: t.tags,
+        source: t.source,
+        needs_review: t.needs_review,
+        exclude_from_budget: t.exclude_from_budget,
+      });
+    }).length;
   }, [validConditions, match, transactions]);
 
   const updateCondition = (idx: number, patch: Partial<RuleCondition>) => {
@@ -305,7 +320,7 @@ export function RuleEditorForm({
                       value={cond.field}
                       onChange={(e) =>
                         updateCondition(idx, {
-                          field: e.target.value as RuleConditionField,
+                          field: e.target.value as RuleField,
                         })
                       }
                       options={FIELD_OPTIONS}
@@ -316,7 +331,7 @@ export function RuleEditorForm({
                       aria-label={`Condition ${idx + 1} operator`}
                       value={cond.op}
                       onChange={(e) =>
-                        updateCondition(idx, { op: e.target.value as RuleConditionOp })
+                        updateCondition(idx, { op: e.target.value as RuleOp })
                       }
                       options={ops}
                     />
@@ -339,9 +354,9 @@ export function RuleEditorForm({
                       <TextField
                         label="Min (₹)"
                         inputMode="decimal"
-                        value={minorToMajorString(Number(cond.value[0]) || 0)}
+                        value={formatMoney(Number(cond.value[0]) || 0, { currency: 'INR' }).replace(/^₹\s?/, '')}
                         onChange={(e) => {
-                          const lo = parseMajorToMinor(e.target.value) ?? 0;
+                          const lo = parseAmount(e.target.value, 'INR') ?? 0;
                           const hi = Array.isArray(cond.value) ? Number(cond.value[1]) || 0 : 0;
                           updateCondition(idx, { value: [lo, hi] });
                         }}
@@ -349,10 +364,10 @@ export function RuleEditorForm({
                       <TextField
                         label="Max (₹)"
                         inputMode="decimal"
-                        value={minorToMajorString(Number(cond.value[1]) || 0)}
+                        value={formatMoney(Number(cond.value[1]) || 0, { currency: 'INR' }).replace(/^₹\s?/, '')}
                         onChange={(e) => {
                           const lo = Array.isArray(cond.value) ? Number(cond.value[0]) || 0 : 0;
-                          const hi = parseMajorToMinor(e.target.value) ?? 0;
+                          const hi = parseAmount(e.target.value, 'INR') ?? 0;
                           updateCondition(idx, { value: [lo, hi] });
                         }}
                       />
@@ -361,10 +376,10 @@ export function RuleEditorForm({
                     <TextField
                       label="Amount (₹)"
                       inputMode="decimal"
-                      value={minorToMajorString(Number(cond.value) || 0)}
+                      value={formatMoney(Number(cond.value) || 0, { currency: 'INR' }).replace(/^₹\s?/, '')}
                       onChange={(e) =>
                         updateCondition(idx, {
-                          value: parseMajorToMinor(e.target.value) ?? 0,
+                          value: parseAmount(e.target.value, 'INR') ?? 0,
                         })
                       }
                       placeholder="e.g. 100"

@@ -4,12 +4,13 @@
 
 import { useState } from 'react';
 import { Check } from '@phosphor-icons/react';
-import { spokenMoney } from '@core/money.ts';
+import { spokenAmountText } from '@/features/settings/privacy';
 import type { Transfer } from '@core/simplify.ts';
 import type { Person } from '@core/types.ts';
 import { useBaseCurrency, useTimeZone, useToday } from '@/data/hooks';
 import { remove } from '@/data/store';
 import { haptic } from '@/lib/haptics';
+import { usePrefs } from '@/lib/prefs';
 import { Amount, useMoneyText } from '@/ui/Amount';
 import { Button } from '@/ui/Button';
 import { CollapseBox, DrawCheck } from '@/ui/Motion';
@@ -26,6 +27,7 @@ const keyOf = (t: Transfer) => `${t.from}>${t.to}:${t.amount}`;
 export function SettlePlan({ groupId, plan, people }: { groupId: string; plan: Transfer[]; people: Map<string, Person> }) {
   const money = useMoneyText();
   const currency = useBaseCurrency();
+  const hideAmounts = usePrefs((s) => s.hideAmounts);
   const tz = useTimeZone();
   const today = useToday();
   const [sheet, setSheet] = useState<Transfer | null>(null);
@@ -66,7 +68,7 @@ export function SettlePlan({ groupId, plan, people }: { groupId: string; plan: T
         {rows.map(({ t, out }) => (
           <li key={keyOf(t)}>
             <CollapseBox phase={out ? 'out' : 'open'}>
-              <div className="flex min-h-[64px] items-center gap-3 px-4 py-2.5" aria-label={`${nameOf(t.from)} ${t.from === GROUP_ME ? 'pay' : 'pays'} ${t.to === GROUP_ME ? 'you' : nameOf(t.to)} ${spokenMoney(t.amount, currency)}`}>
+              <div className="flex min-h-[64px] items-center gap-3 px-4 py-2.5" aria-label={`${nameOf(t.from)} ${t.from === GROUP_ME ? 'pay' : 'pays'} ${t.to === GROUP_ME ? 'you' : nameOf(t.to)} ${spokenAmountText(t.amount, currency, hideAmounts)}`}>
                 <span className="relative flex shrink-0 items-center" aria-hidden>
                   <PersonAvatar person={personOf(t.from)} size={34} />
                   {out ? (

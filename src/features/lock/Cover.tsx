@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Lock } from '@phosphor-icons/react';
-import { useLockStore } from './passcode';
+import { shouldShowCover, useLockStore } from './passcode';
 
 /**
  * Best-effort app-switcher privacy cover.
@@ -9,13 +9,12 @@ import { useLockStore } from './passcode';
  */
 export function Cover() {
   const coverEnabled = useLockStore((s) => s.coverEnabled);
-  const lockEnabled = useLockStore((s) => s.enabled);
   const [hidden, setHidden] = useState(
     typeof document !== 'undefined' ? document.visibilityState === 'hidden' : false,
   );
 
   useEffect(() => {
-    if (!coverEnabled && !lockEnabled) {
+    if (!coverEnabled) {
       setHidden(false);
       return;
     }
@@ -26,9 +25,9 @@ export function Cover() {
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [coverEnabled, lockEnabled]);
+  }, [coverEnabled]);
 
-  if (!hidden || (!coverEnabled && !lockEnabled)) return null;
+  if (!shouldShowCover(hidden, coverEnabled)) return null;
 
   return (
     <div
