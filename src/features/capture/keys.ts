@@ -88,13 +88,12 @@ export function apiBaseUrl(): string {
   return `${SUPABASE_URL.replace(/\/$/, '')}/functions/v1/api`;
 }
 
-export function captureEndpointUrls(key?: string): { textUrl: string; smsUrl: string; summaryUrl: string } {
+export function captureEndpointUrls(): { textUrl: string; smsUrl: string; summaryUrl: string } {
   const base = apiBaseUrl();
-  const q = key ? `?key=${encodeURIComponent(key)}` : '';
   return {
-    textUrl: `${base}/capture/text${q}`,
-    smsUrl: `${base}/capture/sms${q}`,
-    summaryUrl: `${base}/capture/summary${key ? `${q}&format=text` : '?format=text'}`,
+    textUrl: `${base}/capture/text`,
+    smsUrl: `${base}/capture/sms`,
+    summaryUrl: `${base}/capture/summary?format=text`,
   };
 }
 

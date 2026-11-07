@@ -1,10 +1,7 @@
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Screen, Section, Card, Pill, Empty } from '@/ui/Screen';
-import { SelectField, TextArea } from '@/ui/Controls';
-import { Button } from '@/ui/Button';
-import { Amount } from '@/ui/Amount';
-import { Icon } from '@/ui/icons';
+import { useNavigate } from 'react-router';
+import { Screen, Section, Card, Pill, Empty, SelectField, Button, Amount, Icon } from '../capture/feature-ui';
+import { TextArea } from '@/ui/Controls';
 import { useAccounts, useCategories } from '@/data/hooks';
 import {
   CSV_PRESETS,

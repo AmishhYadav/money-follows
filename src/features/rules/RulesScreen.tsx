@@ -1,15 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Screen, Section, Card, Pill, Empty } from '@/ui/Screen';
+import { Screen, Section, Card, Pill, Empty, Button, Icon, useRules, useTransactions } from '../capture/feature-ui';
 import { Switch } from '@/ui/Controls';
-import { Button } from '@/ui/Button';
-import { Icon } from '@/ui/icons';
 import {
   useAccounts,
   useCategories,
   useModes,
   useProfile,
-  useRules,
-  useTransactions,
 } from '@/data/hooks';
 import { previewRuleBatch, sortRules } from '@core/rules';
 import type { Rule } from '@core/types';

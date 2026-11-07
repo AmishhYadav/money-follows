@@ -1,8 +1,6 @@
 import { useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
-import { Screen, Empty } from '@/ui/Screen';
-import { Button } from '@/ui/Button';
-import { useRule, useTransactions } from '@/data/hooks';
+import { useNavigate, useParams } from 'react-router';
+import { Screen, Empty, Button, useRule, useTransactions } from '../capture/feature-ui';
 import { previewRuleBatch } from '@core/rules';
 import { RuleEditorForm } from './RuleSheet';
 import { ApplyPreview } from './ApplyPreview';

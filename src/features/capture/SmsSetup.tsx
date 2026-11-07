@@ -1,9 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Screen, Section, Card, Pill } from '@/ui/Screen';
+import { Screen, Section, Card, Pill, Button, Amount, Icon } from './feature-ui';
 import { TextArea } from '@/ui/Controls';
-import { Button } from '@/ui/Button';
-import { Amount } from '@/ui/Amount';
-import { Icon } from '@/ui/icons';
 import { parseSms } from '@core/sms';
 import { smsHash } from '@core/dedupe';
 import {

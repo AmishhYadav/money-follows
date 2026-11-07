@@ -1,8 +1,5 @@
 import { useMemo } from 'react';
-import { Sheet } from '@/ui/Sheet';
-import { Card, Pill, Empty } from '@/ui/Screen';
-import { Button } from '@/ui/Button';
-import { Amount } from '@/ui/Amount';
+import { Card, Pill, Empty, Amount, Button, Sheet } from '../capture/feature-ui';
 import { useAccounts, useCategories, useModes } from '@/data/hooks';
 import { formatDateShort } from '@core/dates';
 import type { RuleBatchChange } from '@core/rules';

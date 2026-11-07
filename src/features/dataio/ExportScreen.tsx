@@ -1,15 +1,10 @@
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Screen, Section, Card, Pill } from '@/ui/Screen';
-import { SelectField } from '@/ui/Controls';
-import { Button } from '@/ui/Button';
-import { Amount } from '@/ui/Amount';
-import { Icon } from '@/ui/icons';
+import { useNavigate } from 'react-router';
+import { Screen, Section, Card, Pill, SelectField, Button, Amount, Icon, useTransactions } from '../capture/feature-ui';
 import {
   useAccounts,
   useCategories,
   useProfile,
-  useTransactions,
 } from '@/data/hooks';
 import {
   addMonths,

@@ -1,17 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Screen, Section, Card, Pill } from '@/ui/Screen';
-import { List, Row } from '@/ui/List';
-import { TextField } from '@/ui/Controls';
-import { Button } from '@/ui/Button';
-import { Amount } from '@/ui/Amount';
-import { Icon } from '@/ui/icons';
+import { useNavigate } from 'react-router';
+import { Screen, Section, Card, Pill, List, Row, TextField, Button, Amount, Icon, usePayees, useRules } from './feature-ui';
 import {
   useAccounts,
   useCategories,
   useModes,
-  usePayees,
-  useRules,
 } from '@/data/hooks';
 import { parseQuickText } from '@core/quicktext';
 import { applyRules } from '@core/rules';
@@ -50,6 +43,7 @@ const RECIPES: ShortcutRecipe[] = [
       'Open the Shortcuts app on iPhone and tap + to create a new shortcut.',
       'Add "Ask for Input" (Text) with prompt "What did you spend?".',
       'Add "Get Contents of URL", paste the Quick Text URL below, set Method to POST, and add JSON field "text" set to Provided Input.',
+      'In Headers, set Authorization to Bearer followed by your shortcut key.',
       'Bind the shortcut to Action Button, Back Tap (Settings → Accessibility → Touch), or a Lock Screen widget.',
     ],
   },
@@ -65,6 +59,7 @@ const RECIPES: ShortcutRecipe[] = [
       'Open Shortcuts → Automation tab → tap + → Message.',
       'Set Message Contains to "debited", "credited", "spent", or "sent", and select Run Immediately.',
       'Add "Get Contents of URL" with the SMS Capture URL below, Method POST, and JSON field "sms" set to Shortcut Input.',
+      'In Headers, set Authorization to Bearer followed by your shortcut key.',
     ],
   },
   {
@@ -77,6 +72,7 @@ const RECIPES: ShortcutRecipe[] = [
     steps: [
       'Create a shortcut named "Money Follows summary".',
       'Add "Get Contents of URL" with the Summary URL below (Method GET).',
+      'In Headers, set Authorization to Bearer followed by your shortcut key.',
       'Add "Speak Text" or "Show Result" using Contents of URL.',
     ],
   },
@@ -112,8 +108,8 @@ export function ShortcutsScreen() {
   }, [keyState]);
 
   const urls = useMemo(
-    () => captureEndpointUrls(keyState?.key),
-    [keyState?.key],
+    () => captureEndpointUrls(),
+    [],
   );
 
   const livePreview = useMemo(() => {

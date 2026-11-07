@@ -1,9 +1,6 @@
 import { useState } from 'react';
-import { Sheet } from '@/ui/Sheet';
-import { Card, Pill } from '@/ui/Screen';
+import { Sheet, Card, Pill, Button, Icon } from '../capture/feature-ui';
 import { TextArea } from '@/ui/Controls';
-import { Button } from '@/ui/Button';
-import { Icon } from '@/ui/icons';
 import {
   BACKUP_SCHEMA_VERSION,
   commitBackupRestore,

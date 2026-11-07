@@ -1,14 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Sheet } from '@/ui/Sheet';
-import { Card, Pill } from '@/ui/Screen';
-import { SelectField, Switch, TextField } from '@/ui/Controls';
-import { Button } from '@/ui/Button';
-import { Icon } from '@/ui/icons';
+import { Card, Pill, SelectField, TextField, Button, Icon, useTransactions, Sheet } from '../capture/feature-ui';
+import { Switch } from '@/ui/Controls';
 import {
   useAccounts,
   useCategories,
   useModes,
-  useTransactions,
 } from '@/data/hooks';
 import { matchRule } from '@core/rules';
 import { parseMajorToMinor, minorToMajorString } from '@core/money';

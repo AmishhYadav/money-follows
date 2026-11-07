@@ -10,7 +10,7 @@ import { parseQuickText } from '../_shared/core/quicktext.ts';
 import { applyRules, matchPayeeMemory } from '../_shared/core/rules.ts';
 import { dedupeKey, sha256Hex, smsHash } from '../_shared/core/dedupe.ts';
 import { formatMoney } from '../_shared/core/money.ts';
-import { addDays, daysLeftIn, isISODate, localDateOf, periodOf, todayISO, zonedToUtc } from '../_shared/core/dates.ts';
+import { addDays, daysLeftIn, isISODate, localDateOf, periodOf, zonedNow, zonedToUtc } from '../_shared/core/dates.ts';
 import { fold } from '../_shared/core/text.ts';
 import { incomeOf, linesByTxn, spendParts } from '../_shared/core/ledger.ts';
 import { budgetFor, safeToSpend } from '../_shared/core/budget.ts';
@@ -47,8 +47,9 @@ function extractShortcutToken(req: Request, url: URL, bodyKey?: unknown): string
   }
   const headerKey = req.headers.get('x-shortcut-key') ?? req.headers.get('X-Shortcut-Key');
   if (headerKey?.trim()) return headerKey.trim();
-  const qKey = url.searchParams.get('key');
-  if (qKey?.trim()) return qKey.trim();
+  // Keys belong in Authorization headers or request bodies, never URLs where
+  // browser history, proxy logs, and analytics can retain them.
+  void url;
   if (typeof bodyKey === 'string' && bodyKey.trim()) return bodyKey.trim();
   return null;
 }
@@ -79,7 +80,8 @@ async function authenticateShortcut(
   await admin
     .from('access_tokens')
     .update({ last_used_at: new Date().toISOString() })
-    .eq('id', data.id);
+    .eq('id', data.id)
+    .eq('user_id', data.user_id);
 
   return { userId: data.user_id as UUID, tokenId: data.id as UUID };
 }
@@ -346,9 +348,10 @@ export async function serveCapture(
   if (pre) return pre;
 
   const url = new URL(req.url);
-  const path = url.pathname.replace(/^\/api/, '');
+  const segments = url.pathname.split('/').filter(Boolean);
+  const apiIndex = segments.lastIndexOf('api');
+  const path = `/${segments.slice(apiIndex >= 0 ? apiIndex + 1 : 0).join('/')}`;
   const now = opts.now ?? new Date();
-  const today = todayISO(now);
 
   const payload = req.method === 'POST' ? await readRequestPayload(req) : {};
   const token = extractShortcutToken(req, url, payload.key);
@@ -361,7 +364,7 @@ export async function serveCapture(
     const profileRes = await admin.from('profiles').select('*').eq('id', userId).maybeSingle();
     const profile = (profileRes.data as Profile | null) ?? null;
     const timezone = profile?.timezone ?? 'UTC';
-    const today = todayISO(timezone, now);
+    const today = zonedNow(timezone, now).date;
     const period = periodOf(today, profile?.month_start_day ?? 1);
     const month = period.month;
     const startAt = zonedToUtc(period.start, '00:00', timezone).toISOString();
@@ -398,6 +401,7 @@ export async function serveCapture(
     let income = 0;
     let todaySpent = 0;
     for (const txn of txns) {
+      if (txn.exclude_from_budget || txn.kind === 'transfer' || txn.kind === 'adjustment') continue;
       const date = localDateOf(txn.occurred_at, timezone);
       const parts = spendParts(txn, lines.get(txn.id), isExpenseCategory);
       const amountSpent = parts.reduce((sum, part) => sum + part.amount, 0);
@@ -451,7 +455,7 @@ export async function serveCapture(
 
     const ctx = await loadUserContext(admin, userId);
     const parsed = parseQuickText(rawText, {
-      today,
+      today: zonedNow(ctx.profile?.timezone ?? 'UTC', now).date,
       accounts: ctx.accounts,
       categories: ctx.categories,
       modes: ctx.modes,
@@ -515,7 +519,7 @@ export async function serveCapture(
       to_account_id: parsed.toAccountId,
       to_amount: parsed.toAccountId ? finalTarget.amount : null,
       category_id: finalTarget.category_id,
-      payee_id: matchPayeeMemory(ctx.payees, finalTarget.payee ?? '').id ?? null,
+      payee_id: matchPayeeMemory(ctx.payees, finalTarget.payee ?? '')?.id ?? null,
       mode_id: finalTarget.mode_id,
       occurred_at: zonedToUtc(explicitDate, '12:00', ctx.profile?.timezone ?? 'UTC').toISOString(),
       payee: finalTarget.payee || 'Entry',
@@ -592,6 +596,7 @@ export async function serveCapture(
     }
 
     const ctx = await loadUserContext(admin, userId);
+    const captureToday = zonedNow(ctx.profile?.timezone ?? 'UTC', now).date;
     const kind = parsed.direction === 'credit' ? 'income' : 'expense';
     const matchedAcct = resolveAccountForSms(
       ctx.accounts,
@@ -633,7 +638,7 @@ export async function serveCapture(
       : `sms:${hash.slice(0, 32)}`;
 
     const explicitDate =
-      typeof payload.date === 'string' && isISODate(payload.date) ? (payload.date as ISODate) : today;
+      typeof payload.date === 'string' && isISODate(payload.date) ? (payload.date as ISODate) : captureToday;
     const currency = ctx.profile?.base_currency ?? 'INR';
     const nowIso = now.toISOString();
 
@@ -656,7 +661,7 @@ export async function serveCapture(
       to_account_id: null,
       to_amount: null,
       category_id: finalTarget.category_id,
-      payee_id: matchPayeeMemory(ctx.payees, finalTarget.payee ?? '').id ?? null,
+      payee_id: matchPayeeMemory(ctx.payees, finalTarget.payee ?? '')?.id ?? null,
       mode_id: finalTarget.mode_id,
       occurred_at: zonedToUtc(explicitDate, '12:00', ctx.profile?.timezone ?? 'UTC').toISOString(),
       payee: finalTarget.payee || 'Entry',
