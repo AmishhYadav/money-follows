@@ -1,6 +1,6 @@
 # Money Follows: session handoff
 
-Last updated 2026-11-08 (lead audit of waves 2 to 4 done, fixes in, deploy in progress; see "Lead audit (2026-11-08)" below). **Read this first, then continue from "Next steps".**
+Last updated 2026-11-08 (lead audit of waves 2 to 4 done and pushed as `e602eab`; backend live; Vercel project still to be created by the owner; see "Lead audit (2026-11-08)" below). **Read this first, then continue from "Next steps".**
 
 ## Status
 
@@ -127,8 +127,9 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 | API URL | `https://otlwlmrwgirdujntscjk.supabase.co` |
 | Function base | `https://otlwlmrwgirdujntscjk.supabase.co/functions/v1/api` |
 | Publishable key | `sb_publishable_8drVkkOJrYEFqJF3C82Gfw_b1TE_Oan` (public; already in `src/config.ts`) |
-| Vercel project | `money-follows`: **planned, not created.** URL `https://money-follows.vercel.app`, confirmed by the owner (already `APP_URL` in `supabase/functions/_shared/config.ts`; check it is free when creating). Vercel team slug for the user: `amishs-projects-ac0cba2c`. |
-| GitHub repo | **`AmishhYadav/money-follows`** (private), branch `main`. Not linked to Vercel yet. |
+| Vercel project | `money-follows`: **not created yet** (the Vercel MCP connector returns 403 on project create; the owner imports the repo at vercel.com/new). URL `https://money-follows.vercel.app`, confirmed by the owner (already `APP_URL` in `supabase/functions/_shared/config.ts`; check it is free when creating). Vercel team slug for the user: `amishs-projects-ac0cba2c`. |
+| GitHub repo | **`AmishhYadav/money-follows`** (private), branch `main`, at `e602eab`. Not linked to Vercel yet. |
+| Edge Function | `api` **deployed 2026-11-08** from `e602eab` (`--no-verify-jwt`). Smoke-tested: `/account` says no owner, auth enforced on `mcp`, `capture`, `tick`. |
 | Connector / shortcut keys | `mfc_…` / `mfs_…`; only SHA-256 hashes in `access_tokens`. None created yet. |
 | Owner account | **Not created.** The user creates it themselves after the deploy. |
 
@@ -136,7 +137,8 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 
 - **Supabase free tier allows 2 projects, counted across every org you own or admin.** To make room for this one, **Chalk's project was paused**. The owner decided (2026-11-04) to keep it paused: they aren't using Chalk. Don't restore it.
 - **The Supabase CLI crashes (SIGKILL) on this Mac.** Migrations were applied through the Supabase MCP (`apply_migration`). Function deploys need either a working CLI (`supabase functions deploy api --no-verify-jwt --use-api`) or the MCP (`deploy_edge_function`, `verify_jwt: false`, with the full file list including `_shared/**`). Run `deno check` first.
-- **Migrations:** `init` and `server` are applied; `tick` is pending. Do not apply `tick` before `api` is deployed: it makes pg_cron call the function every minute.
+- **Migrations:** all five are applied (2026-11-08: `tick`, `storage_update_policy`, `goal_moves_cascade` after `api` was deployed). The `mf-tick` cron calls the function every minute; the first call returned 200 and synced 58 FX rates. Advisors: only INFO lints (server-only `notification_log` has no policies by design; unindexed FKs and unused indexes on an empty DB).
+- **Supabase CLI:** the Homebrew binary is SIGKILLed; use `npx -y supabase@latest functions deploy api --no-verify-jwt --use-api --remote=otlwlmrwgirdujntscjk --yes` (agent runs need `--yes`).
 - Rows are soft-deleted. Server code and queries must filter `deleted_at is null`; the app uses `alive()` or the hooks. The server purges tombstones after 30 days.
 - Money columns are `bigint` paise; PostgREST and realtime can return them as strings. `sync.ts` normalises the numeric columns (`NUMERIC` map): add new money columns there.
 - The glass `backdrop-filter` values must be written out in full (no CSS variables inside `-webkit-backdrop-filter`). Headless WebKit draws no blur: judge in Chromium.
@@ -148,10 +150,9 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 
 ## Next steps (in order)
 
-1. **Phase 0: done.** Shell, Home, Quick Add, onboarding, `api` skeleton, QA harness and docs are committed and reviewed; typecheck, 104 tests and the build are green.
-2. **Design hold point: applied (2026-11-07, `64898db`).** Previously: apply the hold-point decisions (mint as the default tint; real glass on toasts and sheet headers), check them with `npm run qa:serve` + `npm run qa:shoot -- --devices iphone,mac --themes light,dark` (and `--engine chromium` for the blur), run typecheck, tests and build, commit. Then launch wave 1 per `FEATURES_PLAN.md` (read it fully first; at most 3 Sonnet agents, effort high).
-3. **Backend go-live prerequisites:** deploy `api`, then apply `20261104000200_tick.sql`; create the Vercel project and link the GitHub repo; the owner creates their account. Push only the reviewed, green, backend-ready state.
-4. **Wave 1: done (2026-11-07). Wave 2: done (2026-11-07). Wave 3: done (2026-11-07). Wave 4: done (2026-11-07), at the production deployment hold point.**
-5. **Comprehensive Codebase Audit, Bug Fixes & Verification: done (2026-11-08).** Exhaustive end-to-end technical audit of the entire repository across all 10 phases. Identified and resolved root-cause defects in outbox timestamp consistency (`src/data/store.ts`), cross-currency minor digit scaling in recurring postings, reconciliation, and quicktext captures (`recurrence.ts`, `accounts/data.ts`, `capture.ts`, `capture/keys.ts`), chart rendering geometry and empty-link resilience (`Sankey.tsx`, `Bars.tsx`, `TimeChart.tsx`), Quick Add multi-category split UX (`QuickAddSheet.tsx`, `people/quickadd.tsx`), data import time normalisation (`dataio/data.ts`), and MCP read tool count metadata (`read.ts`). All 764 tests across 46 test suites pass, TypeScript checks pass with 0 errors (`tsc` + `tsc.sw`), Deno Edge checks pass with 0 errors, and production Vite build passes cleanly with 109 PWA precache assets. See audit checklist artifact and engineering report.
-6. **Next:** Backend go-live prerequisites and deployment (deploy `api` Edge Function with `--no-verify-jwt`, apply `20261104000200_tick.sql`, create Vercel project `money-follows`, connect GitHub repository `AmishhYadav/money-follows`, and owner account creation). See `FEATURES_PLAN.md`.
-7. Open question: confirm the UPI app URL schemes (GPay, PhonePe, Paytm) on the real device before wave D ships.
+1. Phase 0, design hold point, waves 1 to 4: done. Lead audit of waves 2 to 4: done (2026-11-08, `e602eab`).
+2. Backend go-live: done (2026-11-08). `api` deployed, all migrations applied, tick running.
+3. **Owner: create the Vercel project.** vercel.com/new, team "Amish's projects", import `AmishhYadav/money-follows`, project name `money-follows`, keep the defaults (`vercel.json` sets Vite, `npm run build`, `dist`), no environment variables, Deploy. Check the URL is `money-follows.vercel.app` (it is `APP_URL` for push links).
+4. **Owner: create the account right away** on the live site. Until an owner exists, `POST /account` is open to anyone who finds it.
+5. After that, pushes to `main` deploy production. Then check on the real iPhone: install to Home Screen, push permission, Shortcuts capture with a fresh key, SMS automation, UPI app links (GPay, PhonePe, Paytm).
+6. Work through "Known follow-ups".
