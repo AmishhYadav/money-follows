@@ -14,7 +14,7 @@ export function newShareToken(): string {
   return shareTokenFromBytes(crypto.getRandomValues(new Uint8Array(SHARE_TOKEN_BYTES)));
 }
 
-/** Where the page lives, for the browser the owner is using (production: money-follows.vercel.app). */
+/** Where the page lives, for the browser the owner is using (production: money-follows-nu.vercel.app). */
 export const shareUrl = (token: string): string => `${window.location.origin}/s/${token}`;
 
 const matches = (l: ShareLink, t: ShareTarget) => (t.kind === 'person' ? l.kind === 'person' && l.person_id === t.id : l.kind === 'group' && l.group_id === t.id);

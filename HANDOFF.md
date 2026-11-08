@@ -1,6 +1,6 @@
 # Money Follows: session handoff
 
-Last updated 2026-11-08 (lead audit of waves 2 to 4 done and pushed as `e602eab`; backend live; Vercel project still to be created by the owner; see "Lead audit (2026-11-08)" below). **Read this first, then continue from "Next steps".**
+Last updated 2026-11-08 (lead audit of waves 2 to 4 done; backend and Vercel production live at money-follows-nu.vercel.app; owner account next; see "Lead audit (2026-11-08)" below). **Read this first, then continue from "Next steps".**
 
 ## Status
 
@@ -92,7 +92,7 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 | Brand tint | **Mint.** Make `mint` the default: `DEFAULTS.tint` in `src/lib/prefs.ts`, the base `--tint*` tokens in `src/styles/index.css` (around line 65, currently indigo), the `theme-color` / manifest colours if they use the tint, and `DESIGN.md`. Recheck white-on-mint contrast in dark (`#0b7a75`). Keep the other tints as options in Settings. | Yes (in `64898db`) |
 | Toasts and sheet headers | **Real glass.** Toast pill and `Sheet` header use the `glass` recipe from `glass.css` (with rim and the Reduce Transparency / Increase Contrast solid fallback). Keep within the 3-layer budget: an open sheet's header replaces the nav `material`; a toast is transient but counts while visible. | Yes (in `64898db`) |
 | Chalk's Supabase project | **Stays paused.** The owner isn't using Chalk. Don't restore it. | n/a |
-| Web address | **`money-follows.vercel.app`** confirmed (already `APP_URL` in `supabase/functions/_shared/config.ts`). | n/a |
+| Web address | `money-follows.vercel.app` was taken by another Vercel project, so production is **`money-follows-nu.vercel.app`** (2026-11-08; `APP_URL` updated). | Yes |
 
 ## Done
 
@@ -127,7 +127,7 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 | API URL | `https://otlwlmrwgirdujntscjk.supabase.co` |
 | Function base | `https://otlwlmrwgirdujntscjk.supabase.co/functions/v1/api` |
 | Publishable key | `sb_publishable_8drVkkOJrYEFqJF3C82Gfw_b1TE_Oan` (public; already in `src/config.ts`) |
-| Vercel project | `money-follows`: **not created yet** (the Vercel MCP connector returns 403 on project create; the owner imports the repo at vercel.com/new). URL `https://money-follows.vercel.app`, confirmed by the owner (already `APP_URL` in `supabase/functions/_shared/config.ts`; check it is free when creating). Vercel team slug for the user: `amishs-projects-ac0cba2c`. |
+| Vercel project | `money-follows` in team `amishs-projects-ac0cba2c`, **created 2026-11-08 with the Vercel CLI** (the MCP connector returns 403 on project create) and linked to GitHub, so pushes to `main` deploy production. URL **`https://money-follows-nu.vercel.app`** (`money-follows.vercel.app` belongs to someone else). `APP_URL` in `supabase/functions/_shared/config.ts` matches it. |
 | GitHub repo | **`AmishhYadav/money-follows`** (private), branch `main`, at `e602eab`. Not linked to Vercel yet. |
 | Edge Function | `api` **deployed 2026-11-08** from `e602eab` (`--no-verify-jwt`). Smoke-tested: `/account` says no owner, auth enforced on `mcp`, `capture`, `tick`. |
 | Connector / shortcut keys | `mfc_…` / `mfs_…`; only SHA-256 hashes in `access_tokens`. None created yet. |
@@ -152,7 +152,7 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 
 1. Phase 0, design hold point, waves 1 to 4: done. Lead audit of waves 2 to 4: done (2026-11-08, `e602eab`).
 2. Backend go-live: done (2026-11-08). `api` deployed, all migrations applied, tick running.
-3. **Owner: create the Vercel project.** vercel.com/new, team "Amish's projects", import `AmishhYadav/money-follows`, project name `money-follows`, keep the defaults (`vercel.json` sets Vite, `npm run build`, `dist`), no environment variables, Deploy. Check the URL is `money-follows.vercel.app` (it is `APP_URL` for push links).
+3. Vercel production: done (2026-11-08). Project `money-follows`, linked to GitHub, live at `https://money-follows-nu.vercel.app`.
 4. **Owner: create the account right away** on the live site. Until an owner exists, `POST /account` is open to anyone who finds it.
 5. After that, pushes to `main` deploy production. Then check on the real iPhone: install to Home Screen, push permission, Shortcuts capture with a fresh key, SMS automation, UPI app links (GPay, PhonePe, Paytm).
 6. Work through "Known follow-ups".
