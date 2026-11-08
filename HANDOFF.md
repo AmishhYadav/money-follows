@@ -117,6 +117,7 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 - The Mac sidebar inbox count is now screen-reader-only. Confirm with the owner that this is what they want.
 - Printing the statement with Hide amounts on prints masked figures (deliberate for now; ask the owner).
 - `ApplyPreview` renders every change in one list; with thousands of matches it should paginate.
+- Visual QA (2026-11-08, ui-inspector) minor leftovers: the Shortcuts phrase preview shows "Cash" twice when the account and the mode are both called Cash; on small phones the Quick Add "Arrives as" row starts below the fold (Save scrolls to it when it's empty); the Restore paste-and-commit path, Quick Add reduced motion and Mac keyboard order weren't covered.
 - Home can read "Under plan" while the forecast says "end ₹… over" (bills still due count in the forecast). Review the wording with the owner.
 
 ## Live IDs

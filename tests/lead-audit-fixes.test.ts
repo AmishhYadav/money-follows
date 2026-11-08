@@ -118,3 +118,14 @@ describe('rules shape new entries only', () => {
     expect(edited.txn.payee).toBe('Dinner');
   });
 });
+
+describe('Hide amounts in free text', () => {
+  it('masks figures with a currency marker and leaves other numbers', async () => {
+    const { maskMoneyInText } = await import('@/features/settings/privacy');
+    const note = 'You spent ₹22,862 of your ₹22,000 budget. Rent: Rs. 8,000; savings ₹1.2L; trip $450.50 over 3 days in 2026.';
+    const masked = maskMoneyInText(note, true);
+    expect(masked).toBe('You spent ₹•••• of your ₹•••• budget. Rent: Rs. ••••; savings ₹••••; trip $•••• over 3 days in 2026.');
+    expect(maskMoneyInText(note, false)).toBe(note);
+    expect(maskMoneyInText('INR 85,000.00 credited', true)).toBe('INR •••• credited');
+  });
+});

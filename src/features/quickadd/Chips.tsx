@@ -165,7 +165,7 @@ export function DateChip({ value, today, onChange }: { value: string; today: str
           max={today}
           aria-label="Pick a date"
           onChange={(e) => e.target.value && onChange(e.target.value)}
-          className="absolute inset-0 size-full cursor-pointer opacity-0"
+          className="absolute inset-0 size-full cursor-pointer text-[16px] opacity-0"
         />
       </label>
     </>

@@ -8,6 +8,7 @@ import { allocate, parseAmount } from '@core/money.ts';
 import { ME, percentLeft, splitAmount, type SplitDraft, type SplitItem, type SplitMethod, type SplitProblem } from '@core/splits.ts';
 import type { Minor } from '@core/types.ts';
 import { haptic } from '@/lib/haptics';
+import { usePrefs } from '@/lib/prefs';
 import { Amount, useMoneyText } from '@/ui/Amount';
 import { Button } from '@/ui/Button';
 import { Sheet, SheetButton } from '@/ui/Sheet';
@@ -118,11 +119,13 @@ function valuesFor(method: SplitMethod, people: string[], texts: Record<string, 
 const inputClass =
   'num-money h-9 min-w-0 rounded-[10px] bg-surface-2 px-2.5 text-right text-[max(16px,1rem)] outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-tint/40';
 
-function NumberInput({ value, onChange, label, placeholder, suffix, prefix, width = 'w-24' }: { value: string; onChange: (v: string) => void; label: string; placeholder?: string; suffix?: string; prefix?: string; width?: string }) {
+function NumberInput({ value, onChange, label, placeholder, suffix, prefix, width = 'w-24', money = false }: { value: string; onChange: (v: string) => void; label: string; placeholder?: string; suffix?: string; prefix?: string; width?: string; money?: boolean }) {
+  // Money stays editable under Hide amounts, but its digits and hint draw as dots.
+  const masked = usePrefs((p) => p.hideAmounts) && money;
   return (
     <span className="flex shrink-0 items-center gap-1">
       {prefix ? <span className="text-subhead text-ink-2" aria-hidden>{prefix}</span> : null}
-      <input value={value} onChange={(e) => onChange(e.target.value)} inputMode="decimal" enterKeyHint="next" autoComplete="off" placeholder={placeholder} aria-label={label} className={`${inputClass} ${width}`} />
+      <input value={value} onChange={(e) => onChange(e.target.value)} inputMode="decimal" enterKeyHint="next" autoComplete="off" placeholder={masked ? '••••' : placeholder} aria-label={label} className={`${inputClass} ${width} ${masked ? 'mask-amount' : ''}`} />
       {suffix ? <span className="text-subhead text-ink-2" aria-hidden>{suffix}</span> : null}
     </span>
   );
@@ -375,7 +378,7 @@ export function SplitEditor({
                       {s.paidBy === id ? <span className="block text-footnote text-ink-2">Paid</span> : null}
                     </span>
                     {s.method === 'exact' ? (
-                      <NumberInput value={texts[id] ?? ''} onChange={(v) => setText(id, v)} label={`${nameOf(id)}'s amount`} placeholder={values[id] ? minorToText(values[id], currency) : '0'} prefix={currency === 'INR' ? '₹' : currency} />
+                      <NumberInput value={texts[id] ?? ''} onChange={(v) => setText(id, v)} label={`${nameOf(id)}'s amount`} placeholder={values[id] ? minorToText(values[id], currency) : '0'} prefix={currency === 'INR' ? '₹' : currency} money />
                     ) : s.method === 'percent' ? (
                       <>
                         <NumberInput value={texts[id] ?? ''} onChange={(v) => setText(id, v)} label={`${nameOf(id)}'s percent`} placeholder={values[id] ? minorToText(values[id], 'INR') : '0'} suffix="%" width="w-20" />
@@ -490,7 +493,7 @@ function ItemsEditor({
                 enterKeyHint="next"
                 className="h-9 min-w-0 flex-1 bg-transparent text-[max(16px,1rem)] outline-none placeholder:text-ink-3"
               />
-              <NumberInput value={item.amountText} onChange={(v) => onChange(item.id, { amountText: v })} label={`Item ${i + 1} amount`} placeholder="0" prefix={currency === 'INR' ? '₹' : currency} />
+              <NumberInput value={item.amountText} onChange={(v) => onChange(item.id, { amountText: v })} label={`Item ${i + 1} amount`} placeholder="0" prefix={currency === 'INR' ? '₹' : currency} money />
               <button type="button" aria-label={`Remove item ${i + 1}`} onClick={() => onRemove(item.id)} className="relative grid size-8 shrink-0 place-items-center rounded-full text-ink-3 before:absolute before:-inset-1.5 hover:text-ink">
                 <X size={15} weight="bold" aria-hidden />
               </button>

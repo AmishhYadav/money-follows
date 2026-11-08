@@ -526,3 +526,10 @@ body {
     animation: none !important;
   }
 }
+
+@layer components {
+  /* Hide amounts on an input the owner still types into: the digits draw as dots, editing works. */
+  .mask-amount {
+    -webkit-text-security: disc;
+  }
+}

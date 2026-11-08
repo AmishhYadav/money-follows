@@ -18,6 +18,8 @@ import { fmtDateShort } from '@core/format';
 import type { Insight } from '@core/types';
 import { copyText } from '@/lib/device';
 import { haptic } from '@/lib/haptics';
+import { usePrefs } from '@/lib/prefs';
+import { maskMoneyInText } from '@/features/settings/privacy';
 import { Button, IconButton } from '@/ui/Button';
 import { Row, Section } from '@/ui/List';
 import { ActionSheet, Sheet } from '@/ui/Sheet';
@@ -134,10 +136,12 @@ const mdComponents: Components = {
 };
 
 export function NoteMarkdown({ content }: { content: string }) {
+  // Notes are prose written by Claude, so Hide amounts masks the figures in the text itself.
+  const hidden = usePrefs((p) => p.hideAmounts);
   return (
     <div className="note-markdown select-text">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
-        {content}
+        {maskMoneyInText(content, hidden)}
       </ReactMarkdown>
     </div>
   );
@@ -193,8 +197,8 @@ export function NoteReaderSheet({
           </IconButton>
         }
       >
-        <div className="pb-4">
-          <div className="mb-4">
+        <div className="px-4 pt-2 pb-6">
+          <div className="mb-4 px-1">
             <h2 className="text-title2 font-bold tracking-tight text-ink">{note.title}</h2>
             <p className="mt-1 text-footnote text-ink-2">{formatInsightMeta(note)}</p>
           </div>
@@ -274,6 +278,7 @@ export function NotesList({
 }) {
   const notes = useClaudeNotes();
   const ctx = usePromptContext();
+  const hidden = usePrefs((p) => p.hideAmounts);
   const [activeId, setActiveId] = useState<string | null>(null);
 
   const activeNote = notes.find((n) => n.id === activeId) ?? null;
@@ -316,7 +321,7 @@ export function NotesList({
               )
             }
             title={item.title}
-            subtitle={`${formatInsightMeta(item)} · ${stripPlainPreview(item.content)}`}
+            subtitle={`${formatInsightMeta(item)} · ${maskMoneyInText(stripPlainPreview(item.content), hidden)}`}
             accessory={
               item.pinned ? (
                 <PushPin size={15} weight="fill" className="text-ink-2" aria-label="Pinned" />

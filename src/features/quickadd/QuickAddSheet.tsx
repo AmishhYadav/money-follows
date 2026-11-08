@@ -532,19 +532,18 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
                   </span>
                   <input
                     ref={toAmountInput}
-                    value={hideAmounts && shownToText ? '••••' : shownToText}
+                    value={shownToText}
                     onChange={(e) => {
                       setToAmountTouched(true);
                       setToAmountText(e.target.value.replace(/[^\d.,]/g, ''));
                     }}
-                    readOnly={hideAmounts}
                     inputMode="decimal"
                     enterKeyHint="done"
                     autoComplete="off"
                     aria-label={`Amount that arrives in ${toAccount?.name ?? toCurrency}`}
                     placeholder={hideAmounts ? '••••' : estimatedToAmount ? exprFromMinor(estimatedToAmount, toCurrency) : '0'}
                     onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-                    className="num-money min-w-0 flex-1 bg-transparent text-right text-body outline-none placeholder:text-ink-3"
+                    className={`num-money min-w-0 flex-1 bg-transparent text-right text-body outline-none placeholder:text-ink-3 ${hideAmounts ? 'mask-amount' : ''}`}
                   />
                 </label>
                 <p className="text-right text-caption text-ink-3">

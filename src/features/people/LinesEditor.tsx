@@ -6,8 +6,9 @@ import { Plus, Trash, WarningCircle, X } from '@phosphor-icons/react';
 import { parseAmount } from '@core/money.ts';
 import { linesDiff, linesProblem, type LineDraft } from '@core/splits.ts';
 import type { Minor } from '@core/types.ts';
-import { useCategoryMap, useMoneyFormat } from '@/data/hooks';
+import { useCategoryMap } from '@/data/hooks';
 import { haptic } from '@/lib/haptics';
+import { usePrefs } from '@/lib/prefs';
 import { Amount, useMoneyText } from '@/ui/Amount';
 import { Button } from '@/ui/Button';
 import { CategoryIcon } from '@/ui/CategoryIcon';
@@ -76,7 +77,6 @@ export function LinesEditor({
   value: LineDraft[];
   onDone: (lines: LineDraft[]) => void;
 }) {
-  const fmt = useMoneyFormat();
   const cats = useCategoryMap();
   const [lines, setLines] = useState<LineState[]>(() => initial(value, total, currency, category));
   const [seen, setSeen] = useState(open);
@@ -92,6 +92,7 @@ export function LinesEditor({
   const diff = linesDiff(drafts, total);
   const moneyText = useMoneyText();
   const money = (n: Minor) => moneyText(n, { currency });
+  const masked = usePrefs((p) => p.hideAmounts);
   const text = problem ? describeLinesProblem(problem, diff, money) : null;
   const patch = (id: string, change: Partial<LineState>) => setLines((cur) => cur.map((l) => (l.id === id ? { ...l, ...change } : l)));
 
@@ -134,16 +135,16 @@ export function LinesEditor({
                       <span className={`truncate text-body ${c ? '' : 'text-ink-2'}`}>{c?.name ?? 'Choose a category'}</span>
                     </button>
                     <span className="flex shrink-0 items-center gap-1">
-                      <span className="text-subhead text-ink-2" aria-hidden>{fmt.currency === 'INR' ? '₹' : currency}</span>
+                      <span className="text-subhead text-ink-2" aria-hidden>{currency === 'INR' ? '₹' : currency}</span>
                       <input
                         value={l.amountText}
                         onChange={(e) => patch(l.id, { amountText: e.target.value })}
                         inputMode="decimal"
                         autoComplete="off"
                         enterKeyHint="next"
-                        placeholder={amounts[i] ? minorToText(amounts[i], currency) : '0'}
+                        placeholder={masked ? '••••' : amounts[i] ? minorToText(amounts[i], currency) : '0'}
                         aria-label={`Line ${i + 1} amount`}
-                        className="num-money h-9 w-24 rounded-[10px] bg-surface-2 px-2.5 text-right text-[max(16px,1rem)] outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-tint/40"
+                        className={`num-money h-9 w-24 rounded-[10px] bg-surface-2 px-2.5 text-right text-[max(16px,1rem)] outline-none placeholder:text-ink-3 focus:ring-2 focus:ring-tint/40 ${masked ? 'mask-amount' : ''}`}
                       />
                     </span>
                     {lines.length > 2 ? (
