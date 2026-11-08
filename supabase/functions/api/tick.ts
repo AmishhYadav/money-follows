@@ -644,6 +644,13 @@ export interface FxSyncResult {
 }
 
 const FRANKFURTER_URL = 'https://api.frankfurter.app/latest?from=INR';
+export const FX_FETCH_TIMEOUT_MS = 5000;
+export const FX_RETRY_AFTER_MS = 60 * 60 * 1000;
+let fxRetryNotBefore = 0;
+/** Test hook: forget the failure back-off. */
+export function resetFxBackoff(): void {
+  fxRetryNotBefore = 0;
+}
 
 /**
  * Fetch reference FX rates from frankfurter.app into `fx_rates` once per UTC day.
@@ -668,8 +675,20 @@ export async function syncFxRates(
     return { day: today, count: 0, skipped: true };
   }
 
-  const res = await fetchFn(FRANKFURTER_URL, { headers: { Accept: 'application/json' } });
-  if (!res.ok) throw new Error(`frankfurter ${res.status}`);
+  // A failed fetch is not retried every minute: back off for FX_RETRY_AFTER_MS (in memory is enough;
+  // a cold start just tries once more).
+  if (nowMs < fxRetryNotBefore) return { day: today, count: 0, skipped: true };
+  let res: Response;
+  try {
+    res = await fetchFn(FRANKFURTER_URL, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(FX_FETCH_TIMEOUT_MS),
+    });
+    if (!res.ok) throw new Error(`frankfurter ${res.status}`);
+  } catch (err) {
+    fxRetryNotBefore = nowMs + FX_RETRY_AFTER_MS;
+    throw err;
+  }
   const payload = (await res.json()) as { base?: string; date?: string; rates?: Record<string, number> };
   const providerDay = payload.date;
   if (!providerDay || !/^\d{4}-\d{2}-\d{2}$/.test(providerDay) || providerDay > today) {
@@ -707,13 +726,27 @@ export async function syncFxRates(
 const DEDUPE_WINDOW_MS = 35 * 86_400_000;
 
 let cronSecret: string | null = null;
+let cronSecretFetchedAt = 0;
+/** A wrong header must not turn into a Vault call per request: re-read the secret at most this often. */
+export const CRON_SECRET_REFETCH_MS = 60_000;
 
-async function authorized(req: Request, admin: Admin): Promise<boolean> {
+export function resetCronSecretCache(): void {
+  cronSecret = null;
+  cronSecretFetchedAt = 0;
+}
+
+export async function authorized(req: Request, admin: Admin, nowMs: number = Date.now()): Promise<boolean> {
   const given = req.headers.get('x-mf-cron') ?? '';
   if (!given) return false;
-  cronSecret ??= await secret(admin, 'mf_cron_secret');
+  const stale = cronSecretFetchedAt === 0 || nowMs - cronSecretFetchedAt >= CRON_SECRET_REFETCH_MS;
+  if (cronSecret === null && stale) {
+    cronSecretFetchedAt = nowMs; // set first: a failing Vault read is throttled too
+    cronSecret = await secret(admin, 'mf_cron_secret');
+  }
   if (cronSecret && safeEqual(given, cronSecret)) return true;
-  // If verification failed, re-fetch once from Vault in case secret was rotated.
+  // The secret may have been rotated: re-read it, but at most once a minute.
+  if (nowMs - cronSecretFetchedAt < CRON_SECRET_REFETCH_MS) return false;
+  cronSecretFetchedAt = nowMs;
   cronSecret = await secret(admin, 'mf_cron_secret');
   return !!cronSecret && safeEqual(given, cronSecret);
 }
@@ -786,7 +819,7 @@ async function runForUser(admin: Admin, profile: TickProfile, subs: Array<PushTa
 export async function handleTick(req: Request): Promise<Response> {
   const admin = adminClient();
   try {
-    if (!(await authorized(req, admin))) return json({ error: 'Forbidden' }, { status: 403 });
+    if (!(await authorized(req, admin, Date.now()))) return json({ error: 'Forbidden' }, { status: 403 });
     const nowMs = Date.now();
 
     // Auto-post runs for every owner, with or without a subscribed device.

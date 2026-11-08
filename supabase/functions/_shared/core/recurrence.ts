@@ -280,7 +280,7 @@ export interface PostingOptions {
   /** ISO instant the payment is recorded at. */
   occurredAt: string;
   baseCurrency: Currency;
-  /** Rule currency × rate = base currency (required when the rule isn't in the base currency). */
+  /** Rule currency × rate = base currency. Required when the rule isn't in the base currency: `postingFor` throws without it. */
   fxRate?: number;
   source: TxnSource;
   needsReview?: boolean;
@@ -291,7 +291,11 @@ export type Posting = Omit<Transaction, 'id' | 'user_id' | 'deleted_at' | 'creat
 /** The transaction that records one occurrence. Every column is filled. */
 export function postingFor(rule: Recurring, due: LocalDate, o: PostingOptions): Posting {
   const kind = postsAs(rule);
-  const rate = rule.currency === o.baseCurrency ? 1 : (o.fxRate ?? 1);
+  // A foreign rule needs a real rate: defaulting to 1 would book $10 as ₹10.00.
+  if (rule.currency !== o.baseCurrency && !(typeof o.fxRate === 'number' && Number.isFinite(o.fxRate) && o.fxRate > 0)) {
+    throw new RangeError(`postingFor needs fxRate to post a ${rule.currency} rule in ${o.baseCurrency}.`);
+  }
+  const rate = rule.currency === o.baseCurrency ? 1 : (o.fxRate as number);
   const amountBase = rule.currency === o.baseCurrency ? rule.amount : convert(rule.amount, rate, rule.currency, o.baseCurrency);
   return {
     kind,

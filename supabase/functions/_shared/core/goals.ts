@@ -142,7 +142,9 @@ export interface GoalPlan {
 }
 
 /**
- * The plan to reach `target` by `targetDate`. On track means saved is at least where a straight line
+ * The plan to reach `target` by `targetDate`. Without a `start` there is no straight line to measure
+ * against: the status is `onTrack` with `expected: null` and `behindBy: 0` rather than a guess.
+ * On track means saved is at least where a straight line
  * from `start` (the goal's creation, with `startSaved` already in it) to the target date says it
  * should be today. Per-week and per-month amounts are rounded up to the paisa so following them
  * reaches the target.
@@ -160,16 +162,16 @@ export function goalPlan(i: { target: Minor; saved: Minor; targetDate: LocalDate
   const perWeek = Math.ceil(left / weeks);
   const perMonth = Math.ceil(left / months);
 
-  let expected: Minor = i.target;
+  // Without a start date (or one not before the target date) there is no line to be behind, so
+  // don't claim the goal is behind: it has `perWeek` / `perMonth` to follow and nothing else to judge.
   const start = i.start && i.start < i.targetDate ? i.start : null;
-  if (start) {
-    const total = diffDays(start, i.targetDate);
-    const gone = Math.min(total, Math.max(0, diffDays(start, i.today)));
-    const base = Math.min(i.target, Math.max(0, i.startSaved ?? 0));
-    expected = base + roundMinor(((i.target - base) * gone) / total);
-  }
+  if (!start) return { status: 'onTrack', left, daysLeft, perWeek, perMonth, expected: null, behindBy: 0 };
+  const total = diffDays(start, i.targetDate);
+  const gone = Math.min(total, Math.max(0, diffDays(start, i.today)));
+  const base = Math.min(i.target, Math.max(0, i.startSaved ?? 0));
+  const expected: Minor = base + roundMinor(((i.target - base) * gone) / total);
   // A little grace (one day's worth) so a goal isn't "behind" by a few paise.
-  const grace = start ? Math.ceil((i.target - Math.min(i.target, Math.max(0, i.startSaved ?? 0))) / Math.max(1, diffDays(start, i.targetDate))) : 0;
+  const grace = Math.ceil((i.target - base) / Math.max(1, total));
   const behindBy = Math.max(0, expected - i.saved);
   return { status: behindBy > grace ? 'behind' : 'onTrack', left, daysLeft, perWeek, perMonth, expected, behindBy };
 }

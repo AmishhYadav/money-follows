@@ -287,7 +287,7 @@ export const planTools: Tool[] = [
       properties: {
         name: {
           type: 'string',
-          description: 'Goal name (1..80 chars).',
+          description: 'Goal name (1..60 chars).',
         },
         target: {
           type: ['number', 'string'],
@@ -331,7 +331,7 @@ export const planTools: Tool[] = [
     },
     run: async (a, ctx) => {
       const ds = await loadUserDataset(ctx);
-      const name = text(a.name, 'name', { max: 80 })!;
+      const name = text(a.name, 'name', { max: 60 })!;
       const targetAmount = readMoneyInput(a, 'target', 'target_minor', {
         required: true,
         allowZero: false,
@@ -352,7 +352,7 @@ export const planTools: Tool[] = [
       const accRef = text(a.account, 'account', { optional: true });
       const account = accRef ? resolveAccount(ds.accounts, accRef) : null;
       if (account) requireAccountCurrency(account, ds.currency, 'account');
-      const emoji = text(a.emoji, 'emoji', { max: 40, optional: true });
+      const emoji = text(a.emoji, 'emoji', { max: 8, optional: true });
       const rawColor = text(a.color, 'color', { max: 20, optional: true });
       const color: ColorName =
         rawColor && (COLORS as readonly string[]).includes(rawColor)
@@ -433,7 +433,7 @@ export const planTools: Tool[] = [
         name: {
           type: 'string',
           description:
-            'Recurring bill or subscription name (1..120 chars, e.g. "Netflix", "House Rent").',
+            'Recurring bill or subscription name (1..60 chars, e.g. "Netflix", "House Rent").',
         },
         kind: {
           type: 'string',
@@ -485,7 +485,8 @@ export const planTools: Tool[] = [
         },
         auto_post: {
           type: 'boolean',
-          description: 'Automatically post a transaction when due (default false).',
+          description:
+            'Ignored. Rules created through the connector are remind-only (auto_post is always false); the user can switch on auto-posting in the app after reviewing the rule.',
         },
         remind_days: {
           type: 'integer',
@@ -508,7 +509,7 @@ export const planTools: Tool[] = [
     },
     run: async (a, ctx) => {
       const ds = await loadUserDataset(ctx);
-      const name = text(a.name, 'name', { max: 120 })!;
+      const name = text(a.name, 'name', { max: 60 })!;
       const rawKind = text(a.kind, 'kind', { optional: true }) ?? 'subscription';
       const kind: RecurringKind =
         rawKind === 'expense' ? 'bill' : (rawKind as RecurringKind);
@@ -603,7 +604,7 @@ export const planTools: Tool[] = [
         day_rule: dayRule,
         next_due: nextDue,
         ends_on: endsOn,
-        auto_post: a.auto_post === true,
+        auto_post: false, // connector-created rules only remind; the owner opts in to auto-posting in the app
         remind_days: remindDays,
         trial_ends_on: trialEndsOn,
         status: 'active',
@@ -635,6 +636,11 @@ export const planTools: Tool[] = [
         monthly_equivalent_formatted: fmtMoney(monthly, created.currency),
         yearly_equivalent: yearly,
         yearly_equivalent_formatted: fmtMoney(yearly, created.currency),
+        auto_post: false,
+        notice:
+          a.auto_post === true
+            ? 'Saved as remind-only: auto_post was ignored. Connector-created rules never post transactions on their own; the user can turn on auto-posting in the app.'
+            : 'Saved as remind-only: the user gets a reminder when it is due and can turn on auto-posting in the app.',
       };
     },
   },

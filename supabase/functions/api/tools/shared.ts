@@ -218,6 +218,9 @@ export function requireAccountCurrency(account: Account, expected: Currency, lab
   }
 }
 
+/** Largest amount a tool accepts, in minor units (1e12 paise = 10 billion rupees). */
+export const MAX_MINOR = 1e12;
+
 /**
  * Parse a money input at the tool boundary.
  * Supports:
@@ -250,6 +253,7 @@ export function readMoneyInput(
     if (!opts.allowZero && rawMinor === 0) {
       throw new ToolError(`"${minorKey}" must be greater than zero.`);
     }
+    if (Math.abs(rawMinor) > MAX_MINOR) throw new ToolError(`"${minorKey}" is too large (limit ${MAX_MINOR} minor units).`);
     return rawMinor;
   }
 
@@ -280,6 +284,7 @@ export function readMoneyInput(
   if (!opts.allowZero && parsed === 0) {
     throw new ToolError(`"${label}" must be greater than zero.`);
   }
+  if (Math.abs(parsed) > MAX_MINOR) throw new ToolError(`"${label}" is too large (limit ${MAX_MINOR / 100} major units).`);
   return parsed;
 }
 

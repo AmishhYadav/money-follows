@@ -141,6 +141,14 @@ describe('paying and ending', () => {
     expect(countsAsSpending(rule({ kind: 'sip', to_account_id: 'mf' }))).toBe(false);
   });
 
+  it('refuses to post a foreign-currency rule without a rate instead of booking it 1:1', () => {
+    const usd = rule({ currency: 'USD', amount: 1000 });
+    const base = { occurredAt: 'x', baseCurrency: 'INR', source: 'recurring' as const };
+    expect(() => postingFor(usd, '2026-11-02', base)).toThrow(RangeError);
+    expect(() => postingFor(usd, '2026-11-02', { ...base, fxRate: NaN })).toThrow(RangeError);
+    expect(() => postingFor(usd, '2026-11-02', { ...base, fxRate: 0 })).toThrow(RangeError);
+  });
+
   it('converts a foreign-currency rule at the given rate', () => {
     const t = postingFor(rule({ currency: 'USD', amount: 999 }), '2026-11-02', { occurredAt: 'x', baseCurrency: 'INR', fxRate: 83.5, source: 'recurring' });
     expect(t.amount_base).toBe(83_417);

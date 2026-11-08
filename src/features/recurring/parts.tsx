@@ -10,7 +10,7 @@ import { haptic } from '@/lib/haptics';
 import { Amount, useMoneyText } from '@/ui/Amount';
 import { CategoryIcon } from '@/ui/CategoryIcon';
 import { toast } from '@/ui/Toast';
-import { markPaid } from './data';
+import { markPaid, MissingFxRateError } from './data';
 
 const KIND_PLATE: Record<RecurringKind, { icon: string; color: ColorName }> = {
   bill: { icon: 'receipt', color: 'orange' },
@@ -55,7 +55,18 @@ export function WhenLine({ item, today, auto }: { item: Pick<UpcomingItem, 'date
 export function usePayNow() {
   const money = useMoneyText();
   return (rule: Recurring, due: LocalDate) => {
-    const res = markPaid(rule, due);
+    let res: ReturnType<typeof markPaid>;
+    try {
+      res = markPaid(rule, due);
+    } catch (err) {
+      // A foreign-currency bill with no exchange rate yet: nothing was written; say why.
+      if (err instanceof MissingFxRateError) {
+        haptic('warning');
+        toast(err.message, { tone: 'error' });
+        return;
+      }
+      throw err;
+    }
     haptic('success');
     const amount = money(rule.amount, { currency: rule.currency });
     toast(res.created ? `${rule.name} paid. ${amount} recorded.` : `${rule.name} was already recorded. Moved to the next date.`, { action: { label: 'Undo', run: res.undo } });

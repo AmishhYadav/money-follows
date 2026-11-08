@@ -157,3 +157,15 @@ describe('lines', () => {
     expect(linesProblem([l('a', 1000), l('b', 0)], 1000)).toBe('zero');
   });
 });
+
+describe('splitAmount with an unusable total', () => {
+  it('flags NaN and Infinity instead of returning silent zero shares', () => {
+    for (const total of [NaN, Infinity, -Infinity, 0, -500]) {
+      for (const method of ['equal', 'shares', 'percent', 'exact'] as const) {
+        const r = splitAmount({ method, total, people: [ME, A], values: { [ME]: 5000, [A]: 5000 } });
+        expect(r.problem, `${method} ${total}`).toBe('no-total');
+        expect(r.shares).toEqual([0, 0]);
+      }
+    }
+  });
+});

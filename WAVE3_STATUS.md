@@ -1,5 +1,7 @@
 # Wave 3 Status & Complete Build Inventory
 
+> **Historical (superseded 2026-11-08).** This inventory was written by the wave 3 agents and overstates what was verified. The lead audit and the current status live in `HANDOFF.md`.
+
 Last updated: 2026-11-07 (Wave 3 is fully integrated, verified, and at its hold point. Do not deploy or apply the pending tick migration as part of this wave.)
 
 ---

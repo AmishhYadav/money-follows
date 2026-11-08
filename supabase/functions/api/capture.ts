@@ -1,15 +1,15 @@
 // Server handler for `/capture/text`, `/capture/sms`, and `/capture/summary`.
 // Authenticates via `mfs_…` shortcut tokens (never `mfc_…` connector tokens),
-// applies payee memory and active categorisation rules, enforces idempotency on `dedupe_key`,
-// and sends a Web Push notification when `profile.settings.notify.captures` is enabled.
+// applies payee memory and active categorisation rules and enforces idempotency on `dedupe_key`.
+// It sends no push itself: the minutely tick (`capturesKind`) sends exactly one notice per capture,
+// honouring `profile.settings.notify.captures` and quiet hours.
 
-import { adminClient, preflight, json, vapidKeys } from '../_shared/server.ts';
-import { sendPush, type VapidKeys } from '../_shared/webpush.ts';
+import { adminClient, preflight, json } from '../_shared/server.ts';
 import { parseSms } from '../_shared/core/sms.ts';
 import { parseQuickText } from '../_shared/core/quicktext.ts';
 import { applyRules, matchPayeeMemory } from '../_shared/core/rules.ts';
-import { dedupeKey, sha256Hex, smsHash } from '../_shared/core/dedupe.ts';
-import { convert, formatMoney, lookupFallbackRate } from '../_shared/core/money.ts';
+import { sha256Hex, smsHash } from '../_shared/core/dedupe.ts';
+import { convert, formatMoney, lookupFallbackRate, roundRate } from '../_shared/core/money.ts';
 import { addDays, daysLeftIn, isISODate, localDateOf, periodOf, zonedNow, zonedToUtc } from '../_shared/core/dates.ts';
 import { fold } from '../_shared/core/text.ts';
 import { incomeOf, linesByTxn, spendParts } from '../_shared/core/ledger.ts';
@@ -36,22 +36,34 @@ export interface CaptureAdmin {
 
 export interface CaptureOptions {
   now?: Date;
-  vapid?: VapidKeys | null;
-  sendPushFn?: typeof sendPush;
 }
 
-function extractShortcutToken(req: Request, url: URL, bodyKey?: unknown): string | null {
-  const auth = req.headers.get('authorization') ?? req.headers.get('Authorization') ?? '';
+/** Largest amount a capture may carry, in minor units (1e12 paise = 10 billion rupees). */
+export const MAX_CAPTURE_MINOR = 1e12;
+/** Request bodies above this are refused before parsing. */
+export const MAX_CAPTURE_BODY_BYTES = 16 * 1024;
+/** Same quick text again within this window counts as a network retry, not a second purchase. */
+export const TEXT_RETRY_WINDOW_MS = 2 * 60 * 1000;
+
+// Database CHECKs: transactions.payee <= 80, transactions.note <= 500 characters.
+const MAX_PAYEE = 80;
+const MAX_NOTE = 500;
+
+/** Trim to `max` characters without splitting a surrogate pair. */
+export function clip(value: string | null | undefined, max: number): string {
+  const chars = Array.from((value ?? '').trim());
+  return chars.length <= max ? chars.join('') : chars.slice(0, max).join('');
+}
+
+/** Shortcut keys travel in headers only: URLs and bodies end up in logs and history. */
+function extractShortcutToken(req: Request): string | null {
+  const auth = req.headers.get('authorization') ?? '';
   if (auth.toLowerCase().startsWith('bearer ')) {
     const tok = auth.slice(7).trim();
     if (tok) return tok;
   }
-  const headerKey = req.headers.get('x-shortcut-key') ?? req.headers.get('X-Shortcut-Key');
+  const headerKey = req.headers.get('x-shortcut-key');
   if (headerKey?.trim()) return headerKey.trim();
-  // Keys belong in Authorization headers or request bodies, never URLs where
-  // browser history, proxy logs, and analytics can retain them.
-  void url;
-  if (typeof bodyKey === 'string' && bodyKey.trim()) return bodyKey.trim();
   return null;
 }
 
@@ -169,90 +181,6 @@ function resolveModeBySlug(modes: PaymentMode[], slug: string | null): PaymentMo
   );
 }
 
-function vapidSubject(): string {
-  try {
-    const d = (globalThis as { Deno?: { env?: { get(k: string): string | undefined } } }).Deno;
-    return d?.env?.get('VAPID_SUBJECT') ?? 'mailto:hello@moneyfollows.app';
-  } catch {
-    return 'mailto:hello@moneyfollows.app';
-  }
-}
-
-export function formatCaptureNotificationBody(
-  txn: Pick<Transaction, 'amount' | 'currency' | 'payee'>,
-  categoryName: string | null,
-  hideAmounts: boolean,
-): { title: string; body: string; url: string; tag: string } {
-  if (hideAmounts) {
-    return {
-      title: `New entry${txn.payee ? ` · ${txn.payee}` : ''}`,
-      body: 'Tap to review in your inbox.',
-      url: '/inbox',
-      tag: 'mf-capture',
-    };
-  }
-  const amtText = formatMoney(txn.amount, { currency: txn.currency || 'INR' });
-  const payeePart = txn.payee || 'Entry';
-  const catPart = categoryName ? ` · ${categoryName}` : '';
-  const line = `${amtText} · ${payeePart}${catPart}: tap to review`;
-  return {
-    title: line,
-    body: 'Saved to your inbox for a quick check.',
-    url: '/inbox',
-    tag: 'mf-capture',
-  };
-}
-
-async function notifyCapturePush(
-  admin: CaptureAdmin,
-  userId: UUID,
-  ctx: UserCaptureContext,
-  txn: Transaction,
-  opts: CaptureOptions,
-): Promise<number> {
-  const capturesEnabled = ctx.profile?.settings?.notify?.captures ?? true;
-  if (!capturesEnabled) return 0;
-
-  const pushFn = opts.sendPushFn ?? sendPush;
-
-  const { data: subs } = await admin
-    .from('push_subscriptions')
-    .select('id, endpoint, p256dh, auth')
-    .eq('user_id', userId);
-
-  if (!subs || subs.length === 0) return 0;
-
-  // Keep the private VAPID JWK in Vault, consistent with the normal push and
-  // tick handlers. A supplied sender can use the harmless shape below in unit
-  // tests without requiring the Vault helper.
-  const vapid =
-    opts.vapid !== undefined
-      ? opts.vapid
-      : await vapidKeys(admin as Parameters<typeof vapidKeys>[0]).catch(() => null);
-  if (!vapid && !opts.sendPushFn) return 0;
-  const keys = vapid ?? { publicKey: 'test-pub', privateJwk: {} };
-
-  const cat = txn.category_id ? ctx.categories.find((c) => c.id === txn.category_id) : null;
-  const hideAmounts = Boolean(ctx.profile?.settings?.hide_amounts_in_notifications);
-  const payload = formatCaptureNotificationBody(txn, cat?.name ?? null, hideAmounts);
-
-  let sentCount = 0;
-  for (const s of subs) {
-    try {
-      const res = await pushFn(
-        { endpoint: s.endpoint, p256dh: s.p256dh, auth: s.auth },
-        payload,
-        keys,
-        vapidSubject(),
-      );
-      if (res.ok) sentCount++;
-    } catch {
-      // Ignore individual push endpoint failures so capture always succeeds
-    }
-  }
-  return sentCount;
-}
-
 async function insertIdempotentTransaction(
   admin: CaptureAdmin,
   row: Record<string, unknown>,
@@ -296,7 +224,9 @@ async function insertIdempotentTransaction(
         return { transaction: existingRace as Transaction, duplicate: true };
       }
     }
-    return { error: error.message || 'Failed to save transaction' };
+    // Never hand a raw database message to the caller; log it for us instead.
+    console.error('[capture] transaction insert failed:', error.code ?? '', error.message ?? '');
+    return { error: 'Could not save this right now. Try again in a moment.' };
   }
 
   // Increment applied_count on matched rules
@@ -331,19 +261,110 @@ function plainTextResponse(sentence: string, status = 200): Response {
   });
 }
 
-async function readRequestPayload(req: Request): Promise<Record<string, unknown>> {
+/** Read the body up to `limit` bytes. Returns null when it is bigger. */
+async function readBodyCapped(req: Request, limit: number): Promise<string | null> {
+  const declared = Number(req.headers.get('content-length') ?? '0');
+  if (Number.isFinite(declared) && declared > limit) return null;
+  if (!req.body) return '';
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+function parsePayload(req: Request, raw: string): Record<string, unknown> {
   const ct = (req.headers.get('content-type') ?? '').toLowerCase();
-  const raw = await req.text().catch(() => '');
   if (!raw.trim()) return {};
   if (ct.includes('application/json') || raw.trim().startsWith('{')) {
     try {
       const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object') return parsed as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
     } catch {
       // fall through to plain text
     }
   }
   return { text: raw.trim() };
+}
+
+type FxRow = { rate: number | string };
+
+/**
+ * Latest stored reference rate for `base -> quote` on or before `day`: the direct row, else the
+ * inverse of `quote -> base`.
+ */
+async function storedRate(admin: CaptureAdmin, base: string, quote: string, day: string): Promise<number | null> {
+  const pick = async (b: string, q: string): Promise<number | null> => {
+    const { data } = await admin
+      .from('fx_rates')
+      .select('rate')
+      .eq('base', b)
+      .eq('quote', q)
+      .lte('day', day)
+      .order('day', { ascending: false })
+      .limit(1);
+    const row = (Array.isArray(data) ? data[0] : data) as FxRow | undefined;
+    const n = row ? Number(row.rate) : NaN;
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+  const direct = await pick(base, quote);
+  if (direct !== null) return direct;
+  const inverse = await pick(quote, base);
+  return inverse !== null ? 1 / inverse : null;
+}
+
+/**
+ * Rate to multiply `from` by to get `to`: stored `fx_rates` first (direct, inverse, then via INR),
+ * then the built-in table. `null` means no rate is known; the caller keeps 1 and flags the row.
+ */
+export async function lookupCaptureRate(
+  admin: CaptureAdmin,
+  from: string,
+  to: string,
+  day: string,
+): Promise<number | null> {
+  const src = from.toUpperCase();
+  const dst = to.toUpperCase();
+  if (src === dst) return 1;
+  const direct = await storedRate(admin, src, dst, day);
+  if (direct !== null) return roundRate(direct);
+  if (src !== 'INR' && dst !== 'INR') {
+    const [a, b] = await Promise.all([storedRate(admin, src, 'INR', day), storedRate(admin, 'INR', dst, day)]);
+    if (a !== null && b !== null) return roundRate(a * b);
+  }
+  return lookupFallbackRate(src, dst);
+}
+
+function textReply(
+  req: Request,
+  url: URL,
+  txn: Transaction,
+  duplicate: boolean,
+  matchedRules: UUID[],
+  ctx: UserCaptureContext,
+): Response {
+  const cat = txn.category_id ? ctx.categories.find((c) => c.id === txn.category_id) : null;
+  const amt = formatMoney(txn.amount, { currency: txn.currency || 'INR' });
+  const what = `${amt} for ${txn.payee || 'entry'}${cat ? ` under ${cat.name}` : ''}`;
+  // A duplicate must say so: "Logged" would claim a second entry that was never made.
+  const sentence = duplicate ? `Already logged ${what}.` : `Logged ${what}.`;
+  if (wantsPlainText(req, url)) return plainTextResponse(sentence);
+  return json({ ok: true, duplicate, transaction: txn, matched_rules: matchedRules, sentence });
 }
 
 export async function serveCapture(
@@ -360,11 +381,19 @@ export async function serveCapture(
   const path = `/${segments.slice(apiIndex >= 0 ? apiIndex + 1 : 0).join('/')}`;
   const now = opts.now ?? new Date();
 
-  const payload = req.method === 'POST' ? await readRequestPayload(req) : {};
-  const token = extractShortcutToken(req, url, payload.key);
-  const auth = await authenticateShortcut(admin, token);
+  // Authenticate first: an unauthenticated caller never gets its body read or parsed.
+  const auth = await authenticateShortcut(admin, extractShortcutToken(req));
   if (auth instanceof Response) return auth;
   const { userId } = auth;
+
+  let payload: Record<string, unknown> = {};
+  if (req.method === 'POST') {
+    const raw = await readBodyCapped(req, MAX_CAPTURE_BODY_BYTES).catch(() => '');
+    if (raw === null) {
+      return err('That request is too large (limit 16 KB).', 413, 'payload_too_large');
+    }
+    payload = parsePayload(req, raw);
+  }
 
   // ── GET /capture/summary ──────────────────────────────────────────────────
   if (req.method === 'GET' && path === '/capture/summary') {
@@ -453,9 +482,8 @@ export async function serveCapture(
 
   // ── POST /capture/text ────────────────────────────────────────────────────
   if (req.method === 'POST' && path === '/capture/text') {
-    const rawText = String(
-      payload.text ?? payload.q ?? url.searchParams.get('text') ?? url.searchParams.get('q') ?? '',
-    ).trim();
+    // Text travels in the body only: query strings end up in logs and browser history.
+    const rawText = String(payload.text ?? payload.q ?? '').trim();
     if (!rawText) {
       return err('Missing `text` to parse', 400, 'invalid_input');
     }
@@ -471,6 +499,9 @@ export async function serveCapture(
 
     if (!parsed) {
       return err('Could not find a valid amount in text', 422, 'unparseable_text');
+    }
+    if (parsed.amount >= MAX_CAPTURE_MINOR) {
+      return err('That amount is too large to log from text. Add it in the app instead.', 422, 'amount_too_large');
     }
 
     const explicitDate =
@@ -500,31 +531,53 @@ export async function serveCapture(
     const applied = applyRules(ctx.rules, ruleTarget);
     const finalTarget = applied.target;
 
-    const key =
+    // Two real purchases can have identical text ("20 chai" twice in a day), so content alone
+    // never dedupes. A client-supplied `dedupe_key` is honoured; without one, the same text
+    // inside the retry window counts as a retried request.
+    const clientKey =
       typeof payload.dedupe_key === 'string' && payload.dedupe_key.trim()
         ? payload.dedupe_key.trim().slice(0, 200)
-        : dedupeKey({
-            accountId: finalTarget.account_id,
-            amount: finalTarget.amount,
-            direction: finalTarget.kind,
-            date: explicitDate,
-            payee: finalTarget.payee,
-            note: finalTarget.note,
-          });
+        : null;
+    const textHash = sha256Hex(
+      JSON.stringify([rawText, payload.date ?? null, payload.account_id ?? null, payload.category_id ?? null, payload.mode_id ?? null, payload.note ?? null]),
+    );
+    const key = clientKey ?? `txt:${textHash.slice(0, 16)}:${now.getTime().toString(36)}${crypto.randomUUID().slice(0, 6)}`;
+
+    if (!clientKey) {
+      const since = new Date(now.getTime() - TEXT_RETRY_WINDOW_MS).toISOString();
+      const { data: recent } = await admin
+        .from('transactions')
+        .select('*')
+        .eq('user_id', userId)
+        .eq('source', 'shortcut')
+        .is('deleted_at', null)
+        .gte('created_at', since);
+      const retry = ((recent as Transaction[] | null) ?? []).find(
+        (t) => (t.meta as Record<string, unknown> | null)?.text_hash === textHash,
+      );
+      if (retry) {
+        return textReply(req, url, retry, true, applied.matchedRuleIds, ctx);
+      }
+    }
 
     const targetAccount = ctx.accounts.find((a) => a.id === finalTarget.account_id);
     const baseCurrency = (ctx.profile?.base_currency ?? 'INR') as Currency;
     const currency = (targetAccount?.currency ?? baseCurrency) as Currency;
     const isBase = currency.toUpperCase() === baseCurrency.toUpperCase();
-    const fx_rate = isBase ? 1 : (lookupFallbackRate(currency, baseCurrency) ?? 1);
+    const looked = isBase ? 1 : await lookupCaptureRate(admin, currency, baseCurrency, explicitDate);
+    const fx_rate = looked ?? 1;
+    const fxMissing = !isBase && looked === null;
     const amount_base = isBase ? finalTarget.amount : convert(finalTarget.amount, fx_rate, currency, baseCurrency);
     const nowIso = now.toISOString();
 
     const toAccount = parsed.toAccountId ? ctx.accounts.find((a) => a.id === parsed.toAccountId) : undefined;
-    const to_amount =
-      parsed.toAccountId && targetAccount && toAccount && targetAccount.currency !== toAccount.currency
-        ? convert(finalTarget.amount, lookupFallbackRate(currency, toAccount.currency) ?? 1, currency, toAccount.currency)
-        : null;
+    let to_amount: number | null = null;
+    let toFxMissing = false;
+    if (parsed.toAccountId && targetAccount && toAccount && targetAccount.currency !== toAccount.currency) {
+      const toRate = await lookupCaptureRate(admin, currency, toAccount.currency, explicitDate);
+      toFxMissing = toRate === null;
+      to_amount = convert(finalTarget.amount, toRate ?? 1, currency, toAccount.currency);
+    }
 
     const row: Record<string, unknown> = {
       user_id: userId,
@@ -540,8 +593,8 @@ export async function serveCapture(
       payee_id: matchPayeeMemory(ctx.payees, finalTarget.payee ?? '')?.id ?? null,
       mode_id: finalTarget.mode_id,
       occurred_at: zonedToUtc(explicitDate, '12:00', ctx.profile?.timezone ?? 'UTC').toISOString(),
-      payee: finalTarget.payee || 'Entry',
-      note: finalTarget.note || '',
+      payee: clip(finalTarget.payee, MAX_PAYEE) || 'Entry',
+      note: clip(finalTarget.note, MAX_NOTE),
       tags: finalTarget.tags ?? [],
       source: 'shortcut',
       status: 'cleared',
@@ -553,7 +606,11 @@ export async function serveCapture(
       paid_by_person_id: null,
       my_share: null,
       dedupe_key: key,
-      meta: { via: 'shortcut' },
+      meta: {
+        via: 'shortcut',
+        text_hash: textHash,
+        ...(fxMissing || toFxMissing ? { fx_missing: true } : {}),
+      },
       created_at: nowIso,
       updated_at: nowIso,
     };
@@ -562,37 +619,13 @@ export async function serveCapture(
     if ('error' in saved) {
       return err(saved.error, 500, 'db_error');
     }
-
-    if (!saved.duplicate) {
-      await notifyCapturePush(admin, userId, ctx, saved.transaction, opts);
-    }
-
-    const catObj = saved.transaction.category_id
-      ? ctx.categories.find((c) => c.id === saved.transaction.category_id)
-      : null;
-    const amtFormatted = formatMoney(saved.transaction.amount, { currency });
-    const sentence = `Logged ${amtFormatted} for ${saved.transaction.payee || 'entry'}${
-      catObj ? ` under ${catObj.name}` : ''
-    }.`;
-
-    if (wantsPlainText(req, url)) {
-      return plainTextResponse(sentence);
-    }
-
-    return json({
-      ok: true,
-      duplicate: saved.duplicate,
-      transaction: saved.transaction,
-      matched_rules: applied.matchedRuleIds,
-      sentence,
-    });
+    return textReply(req, url, saved.transaction, saved.duplicate, applied.matchedRuleIds, ctx);
   }
 
   // ── POST /capture/sms ─────────────────────────────────────────────────────
   if (req.method === 'POST' && path === '/capture/sms') {
-    const rawSms = String(
-      payload.sms ?? payload.text ?? payload.body ?? url.searchParams.get('sms') ?? url.searchParams.get('text') ?? '',
-    ).trim();
+    // SMS text travels in the body only: query strings end up in logs and browser history.
+    const rawSms = String(payload.sms ?? payload.text ?? payload.body ?? '').trim();
     if (!rawSms) {
       return err('Missing `sms` or `text` field', 400, 'invalid_input');
     }
@@ -611,6 +644,12 @@ export async function serveCapture(
         reason: 'not_a_transaction_sms',
         sentence: msg,
       });
+    }
+
+    if (parsed.amount >= MAX_CAPTURE_MINOR) {
+      const msg = 'Skipped an SMS with an amount too large to trust. Add it in the app if it is real.';
+      if (wantsPlainText(req, url)) return plainTextResponse(msg);
+      return json({ ok: true, skipped: true, reason: 'amount_too_large', sentence: msg });
     }
 
     const ctx = await loadUserContext(admin, userId);
@@ -650,19 +689,34 @@ export async function serveCapture(
     const finalTarget = applied.target;
 
     const hash = smsHash(rawSms);
-    const key = parsed.ref
-      ? parsed.accountHint.mode === 'upi' || parsed.vpa
-        ? `upi:${parsed.ref}`
-        : `ref:${parsed.ref}`
+    // The debit and credit sides of an own-account transfer share one bank reference, so the key
+    // carries the direction and both sides are kept.
+    const ref = parsed.ref ? parsed.ref.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) : '';
+    const dir = parsed.direction === 'credit' ? 'cr' : 'dr';
+    const key = ref
+      ? `${parsed.accountHint.mode === 'upi' || parsed.vpa ? 'upi' : 'ref'}:${ref}:${dir}`
       : `sms:${hash.slice(0, 32)}`;
 
     const explicitDate =
       typeof payload.date === 'string' && isISODate(payload.date) ? (payload.date as ISODate) : captureToday;
+
+    // A credit that lands on a credit card is not income. A refund (card credit with a known
+    // expense category) nets that category, per the ledger's refund model. Anything else is a
+    // card payment received: a transfer into the card whose source account the owner picks.
+    const isExpenseCategory = (id: string | null | undefined) =>
+      !!id && ctx.categories.some((c) => c.id === id && c.kind === 'expense');
+    const cardCredit = parsed.direction === 'credit' && matchedAcct?.type === 'credit_card';
+    const asRefund =
+      cardCredit && /\b(refund|reversal|reversed)\b/i.test(rawSms) && isExpenseCategory(finalTarget.category_id);
+    const asCardPayment = cardCredit && !asRefund;
+
     const targetAccount = ctx.accounts.find((a) => a.id === finalTarget.account_id);
     const baseCurrency = (ctx.profile?.base_currency ?? 'INR') as Currency;
     const currency = (targetAccount?.currency ?? baseCurrency) as Currency;
     const isBase = currency.toUpperCase() === baseCurrency.toUpperCase();
-    const fx_rate = isBase ? 1 : (lookupFallbackRate(currency, baseCurrency) ?? 1);
+    const looked = isBase ? 1 : await lookupCaptureRate(admin, currency, baseCurrency, explicitDate);
+    const fx_rate = looked ?? 1;
+    const fxMissing = !isBase && looked === null;
     const amount_base = isBase ? finalTarget.amount : convert(finalTarget.amount, fx_rate, currency, baseCurrency);
     const nowIso = now.toISOString();
 
@@ -673,27 +727,33 @@ export async function serveCapture(
     if (parsed.ref) meta.upi_ref = parsed.ref;
     if (parsed.last4) meta.bank_last4 = parsed.last4;
     if (parsed.vpa) meta.vpa = parsed.vpa;
+    if (fxMissing) meta.fx_missing = true;
+    if (asCardPayment) meta.card_payment_received = true;
+    if (asRefund) meta.card_refund = true;
 
     const row: Record<string, unknown> = {
       user_id: userId,
-      kind: finalTarget.kind,
+      kind: asCardPayment ? 'transfer' : finalTarget.kind,
       amount: finalTarget.amount,
       currency,
       fx_rate,
       amount_base,
-      account_id: finalTarget.account_id,
-      to_account_id: null,
+      // Card payment: the source is unknown, so only the receiving card is set.
+      account_id: asCardPayment ? null : finalTarget.account_id,
+      to_account_id: asCardPayment ? (matchedAcct?.id ?? null) : null,
       to_amount: null,
-      category_id: finalTarget.category_id,
-      payee_id: matchPayeeMemory(ctx.payees, finalTarget.payee ?? '')?.id ?? null,
+      category_id: asCardPayment ? null : finalTarget.category_id,
+      payee_id: asCardPayment ? null : (matchPayeeMemory(ctx.payees, finalTarget.payee ?? '')?.id ?? null),
       mode_id: finalTarget.mode_id,
       occurred_at: zonedToUtc(explicitDate, '12:00', ctx.profile?.timezone ?? 'UTC').toISOString(),
-      payee: finalTarget.payee || 'Entry',
-      note: finalTarget.note || '',
+      payee: asCardPayment ? 'Card payment' : clip(finalTarget.payee, MAX_PAYEE) || 'Entry',
+      note: asCardPayment
+        ? 'Card payment received — pick the account it came from'
+        : clip(finalTarget.note, MAX_NOTE),
       tags: finalTarget.tags ?? [],
       source: 'sms',
       status: 'cleared',
-      needs_review: finalTarget.needs_review ?? true,
+      needs_review: true,
       exclude_from_budget: finalTarget.exclude_from_budget ?? false,
       recurring_id: null,
       goal_id: null,
@@ -711,17 +771,12 @@ export async function serveCapture(
       return err(saved.error, 500, 'db_error');
     }
 
-    if (!saved.duplicate) {
-      await notifyCapturePush(admin, userId, ctx, saved.transaction, opts);
-    }
-
     const catObj = saved.transaction.category_id
       ? ctx.categories.find((c) => c.id === saved.transaction.category_id)
       : null;
     const amtFormatted = formatMoney(saved.transaction.amount, { currency });
-    const sentence = `${amtFormatted} · ${saved.transaction.payee}${
-      catObj ? ` · ${catObj.name}` : ''
-    }: tap to review`;
+    const what = `${amtFormatted} · ${saved.transaction.payee}${catObj ? ` · ${catObj.name}` : ''}`;
+    const sentence = saved.duplicate ? `Already captured: ${what}` : `${what}: tap to review`;
 
     if (wantsPlainText(req, url)) {
       return plainTextResponse(sentence);

@@ -226,4 +226,52 @@ describe('core/rules — condition matching, priority order, and manual category
     expect(matchPayeeMemory(payees, 'BMRC UPI')?.name).toBe('Bengaluru Metro');
     expect(matchPayeeMemory(payees, 'Unknown Shop')).toBeNull();
   });
+
+  it('a null-payee row keeps null semantics: no phantom payee null -> \'\' change', () => {
+    const rule = makeRule({
+      id: 'r-note',
+      name: 'Note says swiggy',
+      conditions: [{ field: 'note', op: 'contains', value: 'swiggy' }],
+      actions: { category_id: 'cat-food' as UUID },
+    });
+    const txn = {
+      id: 'tx-null', user_id: USER_ID, kind: 'expense', amount: 24000, currency: 'INR', fx_rate: 1, amount_base: 24000,
+      account_id: null, to_account_id: null, to_amount: null, category_id: null, payee_id: null, mode_id: null,
+      occurred_at: '2026-11-07T12:00:00.000Z', payee: null, note: 'swiggy order', tags: [], status: 'cleared',
+      recurring_id: null, goal_id: null, group_id: null, paid_by_person_id: null, my_share: null, source: 'manual',
+      needs_review: false, exclude_from_budget: false, dedupe_key: null, meta: {},
+      created_at: '2026-11-07T00:00:00Z', updated_at: '2026-11-07T00:00:00Z', deleted_at: null,
+    } as unknown as Transaction;
+    const preview = previewRuleBatch([rule], [txn]);
+    expect(preview).toHaveLength(1);
+    expect(preview[0].after).toEqual({ category_id: 'cat-food' });
+    expect('payee' in preview[0].after).toBe(false);
+    expect('payee' in preview[0].before).toBe(false);
+
+    // A rule that really sets the payee reports the change with null as the "before".
+    const setPayee = makeRule({
+      id: 'r-set',
+      name: 'Set payee',
+      conditions: [{ field: 'note', op: 'contains', value: 'swiggy' }],
+      actions: { payee: 'Swiggy' },
+    });
+    const p2 = previewRuleBatch([setPayee], [txn]);
+    expect(p2[0].before.payee).toBeNull();
+    expect(p2[0].after.payee).toBe('Swiggy');
+  });
+
+  it('payee memory needs whole words and 3+ characters: "Ola" is not inside "Coca Cola Zero"', () => {
+    const mk = (name: string, aliases: string[] = []) => ({
+      id: `p-${name}` as UUID, name, aliases, category_id: null, mode_id: null, deleted_at: null,
+    });
+    const ola = mk('Ola');
+    expect(matchPayeeMemory([ola], 'Coca Cola Zero')).toBeNull();
+    expect(matchPayeeMemory([ola], 'OLA cabs ride')?.name).toBe('Ola');
+    expect(matchPayeeMemory([ola], 'ola')?.name).toBe('Ola');
+    // Too short to match inside a longer phrase, name or alias.
+    expect(matchPayeeMemory([mk('OK')], 'Book my show')).toBeNull();
+    expect(matchPayeeMemory([mk('Metro', ['bm'])], 'bm cab')).toBeNull();
+    // Whole word survives punctuation.
+    expect(matchPayeeMemory([mk('Swiggy')], 'UPI-SWIGGY-123456')?.name).toBe('Swiggy');
+  });
 });

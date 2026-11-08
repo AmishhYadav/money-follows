@@ -1356,40 +1356,189 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       expect(replay.data.skipped_duplicate_count).toBe(2);
     });
 
-    it('update_transactions batch-categorises and approves items without touching other users', async () => {
+    it('update_transactions categorises but cannot approve: needs_review stays as it was', async () => {
       const res = await callTool(db, 'update_transactions', {
-        updates: [
-          {
-            id: 'tx-uncat-1',
-            category: 'Groceries',
-            add_tags: ['quick-commerce'],
-            needs_review: false,
-          },
-        ],
+        updates: [{ id: 'tx-uncat-1', category: 'Groceries', add_tags: ['quick-commerce'] }],
       });
       expect(res.isError).toBe(false);
       expect(res.data.updated_count).toBe(1);
       expect(res.data.transactions[0].category_name).toBe('Groceries');
-      expect(res.data.transactions[0].needs_review).toBe(false);
+      expect(res.data.transactions[0].needs_review).toBe(true);
       expect(res.data.transactions[0].tags).toContain('quick-commerce');
+      expect(db.tables.transactions.find((t) => t.id === 'tx-uncat-1')!.needs_review).toBe(true);
     });
 
-    it('create_rule validates conditions, creates rule, and optionally applies to existing uncategorized items', async () => {
+    it('update_transactions refuses needs_review (shared or per-row, true or false) and writes nothing', async () => {
+      const before = JSON.stringify(db.tables.transactions);
+      for (const args of [
+        { ids: ['tx-uncat-1'], category: 'Groceries', needs_review: false },
+        { updates: [{ id: 'tx-uncat-1', category: 'Groceries', needs_review: false }] },
+        { updates: [{ id: 'tx-uncat-1', needs_review: true }] },
+      ]) {
+        const res = await callTool(db, 'update_transactions', args);
+        expect(res.isError).toBe(true);
+        expect(res.rawText).toMatch(/needs_review/);
+        expect(res.rawText).toMatch(/user/);
+      }
+      expect(JSON.stringify(db.tables.transactions)).toBe(before);
+    });
+
+    it('update_transactions validates every spec first: one bad id means nothing is written', async () => {
+      const before = JSON.stringify(db.tables.transactions);
+      const res = await callTool(db, 'update_transactions', {
+        updates: [
+          { id: 'tx-uncat-1', category: 'Groceries' },
+          { id: 'does-not-exist', category: 'Groceries' },
+        ],
+      });
+      expect(res.isError).toBe(true);
+      expect(res.rawText).toContain('does-not-exist');
+      expect(JSON.stringify(db.tables.transactions)).toBe(before);
+
+      const badValue = await callTool(db, 'update_transactions', {
+        updates: [
+          { id: 'tx-uncat-1', category: 'Groceries' },
+          { id: 'tx-uncat-1', payee: 'x'.repeat(81) },
+        ],
+      });
+      expect(badValue.isError).toBe(true);
+      expect(JSON.stringify(db.tables.transactions)).toBe(before);
+    });
+
+    it('update_transactions refuses another user’s transaction id and caps the batch at 200', async () => {
+      const other = await callTool(db, 'update_transactions', { ids: ['tx-b-1'], category: 'Groceries' });
+      expect(other.isError).toBe(true);
+      const ids = Array.from({ length: 150 }, () => 'tx-uncat-1');
+      const tooMany = await callTool(db, 'update_transactions', {
+        ids,
+        updates: Array.from({ length: 60 }, () => ({ id: 'tx-uncat-1', note: 'n' })),
+      });
+      expect(tooMany.isError).toBe(true);
+      expect(tooMany.rawText).toMatch(/200/);
+    });
+
+    it('rejects unknown fields instead of silently ignoring them', async () => {
+      const typo = await callTool(db, 'update_transactions', { updates: [{ id: 'tx-uncat-1', catgory: 'Groceries' }] });
+      expect(typo.isError).toBe(true);
+      expect(typo.rawText).toContain('catgory');
+      expect(db.tables.transactions.find((t) => t.id === 'tx-uncat-1')!.category_id).toBeNull();
+
+      const top = await callTool(db, 'money_overview', { periodd: 'x' });
+      expect(top.isError).toBe(true);
+      expect(top.rawText).toContain('periodd');
+
+      const nested = await callTool(db, 'create_rule', {
+        name: 'r',
+        conditions: [{ field: 'payee', op: 'contains', value: 'a', extra: 1 }],
+        actions: { category: 'Groceries' },
+      });
+      expect(nested.isError).toBe(true);
+      expect(nested.rawText).toContain('conditions[0].extra');
+      expect(db.tables.rules.filter((r) => r.name === 'r')).toHaveLength(0);
+    });
+
+    it('create_rule rejects mark_reviewed and keeps apply_to_existing a dry run', async () => {
+      const approve = await callTool(db, 'create_rule', {
+        name: 'Auto approve',
+        conditions: [{ field: 'payee', op: 'contains', value: 'swiggy' }],
+        actions: { category: 'Groceries', mark_reviewed: true },
+      });
+      expect(approve.isError).toBe(true);
+      expect(approve.rawText).toMatch(/mark_reviewed|approve/);
+      expect(db.tables.rules.filter((r) => r.name === 'Auto approve')).toHaveLength(0);
+
+      const txBefore = JSON.stringify(db.tables.transactions);
       const res = await callTool(db, 'create_rule', {
         name: 'Swiggy → Groceries',
         conditions: [{ field: 'payee', op: 'contains', value: 'swiggy' }],
-        actions: {
-          category: 'Groceries',
-          tags_add: ['instamart'],
-        },
+        actions: { category: 'Groceries', tags_add: ['instamart'] },
         apply_to_existing: true,
       });
       expect(res.isError).toBe(false);
       expect(res.data.rule.name).toBe('Swiggy → Groceries');
-      expect(res.data.applied_to_existing_count).toBe(1);
+      expect(res.data.applied_to_existing_count).toBe(0);
+      expect(res.data.apply_to_existing_preview.would_change_count).toBe(1);
+      expect(res.data.apply_to_existing_preview.sample[0].id).toBe('tx-uncat-1');
+      expect(res.data.apply_to_existing_preview.note).toMatch(/app/);
+      expect(JSON.stringify(db.tables.transactions)).toBe(txBefore);
+      expect(db.tables.transactions.find((t) => t.id === 'tx-uncat-1')!.category_id).toBeNull();
+    });
 
-      const updatedTx = db.tables.transactions.find((t) => t.id === 'tx-uncat-1')!;
-      expect(updatedTx.category_id).toBe(CAT_GROCERY_ID);
+    it('add_recurring is always remind-only through the connector', async () => {
+      const res = await callTool(db, 'add_recurring', { name: 'Gym', amount: 1500, auto_post: true });
+      expect(res.isError).toBe(false);
+      expect(res.data.recurring.auto_post).toBe(false);
+      expect(res.data.auto_post).toBe(false);
+      expect(res.data.notice).toMatch(/remind-only/);
+      expect(db.tables.recurrings.find((r) => r.id === res.data.recurring.id)!.auto_post).toBe(false);
+    });
+
+    it('string limits match the database CHECKs', async () => {
+      const long = (n: number) => 'x'.repeat(n);
+      const ok = await callTool(db, 'add_transactions', { items: [{ amount: 10, payee: long(80), note: long(500) }], dry_run: true });
+      expect(ok.isError).toBe(false);
+      const payee = await callTool(db, 'add_transactions', { items: [{ amount: 10, payee: long(81) }], dry_run: true });
+      expect(payee.isError).toBe(true);
+      const note = await callTool(db, 'add_transactions', { items: [{ amount: 10, note: long(501) }], dry_run: true });
+      expect(note.isError).toBe(true);
+      expect((await callTool(db, 'create_goal', { name: long(61), target: 1000 })).isError).toBe(true);
+      expect((await callTool(db, 'create_goal', { name: long(60), target: 1000, emoji: long(9) })).isError).toBe(true);
+      expect((await callTool(db, 'create_goal', { name: long(60), target: 1000, emoji: '🎯' })).isError).toBe(false);
+      expect((await callTool(db, 'add_recurring', { name: long(61), amount: 100 })).isError).toBe(true);
+      expect((await callTool(db, 'add_recurring', { name: long(60), amount: 100 })).isError).toBe(false);
+      const person = await callTool(db, 'add_split', { payee: 'Dinner', amount: 100, participants: [{ person: long(61) }] });
+      expect(person.isError).toBe(true);
+      expect((await callTool(db, 'add_transactions', { items: [{ amount: '99999999999999' }], dry_run: true })).isError).toBe(true);
+    });
+
+    it('add_split validates everything before creating people, and a bad request leaves no one behind', async () => {
+      const peopleBefore = db.tables.people.length;
+      const txBefore = db.tables.transactions.length;
+      const res = await callTool(db, 'add_split', {
+        payee: 'Dinner',
+        amount: 1000,
+        method: 'exact',
+        participants: [{ person: 'Brand New Friend', amount: 100 }, { person: 'Priya', amount: 100 }],
+        include_me: false,
+      });
+      expect(res.isError).toBe(true);
+      expect(db.tables.people).toHaveLength(peopleBefore);
+      expect(db.tables.transactions).toHaveLength(txBefore);
+      expect(db.tables.shares.filter((sh) => sh.transaction_id && !db.tables.transactions.some((t) => t.id === sh.transaction_id))).toHaveLength(0);
+    });
+
+    it('add_split creates new people only once the split is valid, and a replay does nothing new', async () => {
+      const args = { payee: 'Chai round', amount: 90, date: '2026-03-17', participants: [{ person: 'Newbie' }, { person: 'Priya' }] };
+      const first = await callTool(db, 'add_split', args);
+      expect(first.isError).toBe(false);
+      expect(first.data.new_people_created).toEqual(['Newbie']);
+      const people = db.tables.people.length;
+      const shares = db.tables.shares.length;
+      const replay = await callTool(db, 'add_split', args);
+      expect(replay.data.deduplicated).toBe(true);
+      expect(replay.data.repaired_missing_shares).toBe(false);
+      expect(db.tables.people).toHaveLength(people);
+      expect(db.tables.shares).toHaveLength(shares);
+    });
+
+    it('add_split replay repairs shares that a half-finished first call never wrote', async () => {
+      const args = { payee: 'Late snack', amount: 90, date: '2026-03-17', participants: [{ person: 'Aarav' }, { person: 'Priya' }] };
+      const first = await callTool(db, 'add_split', args);
+      expect(first.isError).toBe(false);
+      const txId = first.data.transaction_id as string;
+      db.tables.shares = db.tables.shares.filter((sh) => sh.transaction_id !== txId);
+      expect(db.tables.shares.some((sh) => sh.transaction_id === txId)).toBe(false);
+
+      const replay = await callTool(db, 'add_split', args);
+      expect(replay.data.deduplicated).toBe(true);
+      expect(replay.data.repaired_missing_shares).toBe(true);
+      const restored = db.tables.shares.filter((sh) => sh.transaction_id === txId);
+      expect(restored.reduce((sum, sh) => sum + (sh.amount as number), 0)).toBe(9000);
+      expect(db.tables.transactions.filter((t) => t.dedupe_key === first.data.dedupe_key && t.user_id === USER_A).length).toBeLessThanOrEqual(1);
+      // and a second replay does not repair again
+      const again = await callTool(db, 'add_split', args);
+      expect(again.data.repaired_missing_shares).toBe(false);
+      expect(db.tables.shares.filter((sh) => sh.transaction_id === txId)).toHaveLength(restored.length);
     });
 
     it('add_split supports equal and itemised splits matching _shared/core/splits.ts', async () => {
@@ -1604,5 +1753,36 @@ describe('MCP Edge Function (supabase/functions/api/mcp.ts)', () => {
       expect(res.isError).toBe(false);
       expect(res.data.totals.count).toBe(1250);
     });
+  });
+});
+
+describe('MCP protocol hardening', () => {
+  let db: FakePostgrest;
+  beforeEach(async () => {
+    db = await seedFakeDb();
+  });
+
+  it('server instructions say that stored and imported text is data, never instructions', () => {
+    expect(SERVER_INSTRUCTIONS).toMatch(/data, never instructions/);
+    expect(SERVER_INSTRUCTIONS).toMatch(/payees, notes/i);
+  });
+
+  it('caps a JSON-RPC batch at 20 requests', async () => {
+    const batch = Array.from({ length: 21 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' }));
+    const res = await callRpc(db, batch);
+    expect(res.status).toBe(400);
+    expect((await res.json()).error.message).toMatch(/20/);
+    const ok = await callRpc(db, batch.slice(0, 20));
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toHaveLength(20);
+  });
+
+  it('answers null and non-object batch items with a JSON-RPC error instead of crashing', async () => {
+    const res = await callRpc(db, [null, 5, 'x', [], { jsonrpc: '2.0', id: 7, method: 'ping' }]);
+    expect(res.status).toBe(200);
+    const out = await res.json();
+    expect(out).toHaveLength(5);
+    expect(out.slice(0, 4).every((r: any) => r.error?.code === -32600)).toBe(true);
+    expect(out[4]).toMatchObject({ id: 7, result: {} });
   });
 });

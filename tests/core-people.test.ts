@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Settlement, Share, Transaction } from '@core/types.ts';
+import { groupNets } from '@core/simplify.ts';
 import { matchPeople, openItems, owedTotals, parseMention, personBalances, personLedger, txnIdsInvolving } from '@core/people.ts';
 
 let n = 0;
@@ -134,5 +135,41 @@ describe('finding people', () => {
     const c = txn({});
     const ids = txnIdsInvolving('rahul', [a, b, c], [share(a, 'rahul', 1), share(c, 'asha', 1), { ...share(c, 'rahul', 1), deleted_at: 'x' }]);
     expect([...ids].sort()).toEqual([a.id, b.id].sort());
+  });
+});
+
+describe('foreign-currency shares add up to the converted total', () => {
+  it('splits amount_base with allocate: no paisa created, and balances agree with groupNets', () => {
+    // $10.00 split three ways, booked at 84101 paise: 28034 / 28034 / 28033, not 3 x rounded shares.
+    const t = txn({ currency: 'USD', amount: 1000, fx_rate: 84.101, amount_base: 84101, my_share: 334, group_id: 'g1' });
+    const shares = [share(t, null, 334), share(t, 'rahul', 333), share(t, 'asha', 333)];
+    const b = personBalances([t], shares, []);
+    const owed = (b.get('rahul') ?? 0) + (b.get('asha') ?? 0);
+    const nets = groupNets('g1', [t], shares, []);
+    // Each person's balance is exactly minus their group net ...
+    expect(b.get('rahul')).toBe(-(nets.get('rahul') ?? 0));
+    expect(b.get('asha')).toBe(-(nets.get('asha') ?? 0));
+    // ... and what the others owe me is what the group owes me: nothing created or lost.
+    expect(owed).toBe(nets.get('me'));
+  });
+
+  it('three equal $10 shares at 84101 paise never total more than the expense', () => {
+    const t = txn({ currency: 'USD', amount: 3000, fx_rate: 28.0337, amount_base: 84101 });
+    const shares = [share(t, 'a', 1000), share(t, 'b', 1000), share(t, 'c', 1000)];
+    const b = personBalances([t], shares, []);
+    const total = (b.get('a') ?? 0) + (b.get('b') ?? 0) + (b.get('c') ?? 0);
+    // my_share is null -> the owner's part is whatever the others leave (0 here): the three share all of it.
+    expect(total).toBe(84101);
+    expect([b.get('a'), b.get('b'), b.get('c')]).toEqual([28034, 28034, 28033]);
+  });
+
+  it('the person ledger matches personBalances for the same foreign expense', () => {
+    const t = txn({ currency: 'USD', amount: 3000, fx_rate: 28.0337, amount_base: 84101 });
+    const shares = [share(t, 'a', 1000), share(t, 'b', 1000), share(t, 'c', 1000)];
+    const b = personBalances([t], shares, []);
+    for (const who of ['a', 'b', 'c']) {
+      const ledger = personLedger(who, [t], shares, []);
+      expect(ledger.reduce((x, e) => x + e.amount, 0)).toBe(b.get(who));
+    }
   });
 });

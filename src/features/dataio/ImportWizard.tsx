@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
-import { Screen, Section, Card, Pill, Empty, SelectField, Button, Amount, Icon } from '../capture/feature-ui';
-import { TextArea } from '@/ui/Controls';
+import { Check, CheckCircle, Circle, Warning } from '@phosphor-icons/react';
 import { useAccounts, useCategories, useProfile } from '@/data/hooks';
 import {
   CSV_PRESETS,
@@ -11,12 +10,17 @@ import {
   type CsvColumnMapping,
   type CsvPresetId,
 } from '@core/csv';
+import { fmtDateShort, plural } from '@core/format';
 import type { UUID } from '@core/types';
-import {
-  commitCsvImport,
-  prepareCsvImportPreview,
-  type ImportPreviewItem,
-} from './data';
+import { haptic } from '@/lib/haptics';
+import { Amount } from '@/ui/Amount';
+import { Button } from '@/ui/Button';
+import { TextArea } from '@/ui/Controls';
+import { Section } from '@/ui/List';
+import { Screen } from '@/ui/Screen';
+import { toast } from '@/ui/Toast';
+import { Block, Empty, FilePicker, Pill, SelectField } from '../capture/feature-ui';
+import { commitCsvImport, prepareCsvImportPreview, type ImportPreviewItem } from './data';
 
 const SAMPLE_CSV = `Date,Narration,Debit,Credit,Ref No.
 05/11/2026,UPI-SWIGGY-swiggy@axisbank,320.00,,431011223344
@@ -24,12 +28,79 @@ const SAMPLE_CSV = `Date,Narration,Debit,Credit,Ref No.
 06/11/2026,NEFT-FREELANCE DESIGN INVOICE,,18500.00,NEFT99887766
 07/11/2026,POS BLUE TOKAI COFFEE,290.00,,431233445566`;
 
-const STEP_LABELS = [
-  '1. Upload & preset',
-  '2. Map columns',
-  '3. Preview & dedupe',
-  '4. Confirm to inbox',
+const STEP_LABELS = ['Choose a file', 'Match columns', 'Check the rows', 'Add to inbox'];
+
+type Step = 1 | 2 | 3 | 4;
+
+/** What the last import did. `undone` flips if the toast's Undo is used. */
+interface ImportResult {
+  count: number;
+  undone: boolean;
+}
+
+const COLUMN_FIELDS: Array<{ key: keyof CsvColumnMapping; label: string }> = [
+  { key: 'date', label: 'Date' },
+  { key: 'amount', label: 'Amount (one column)' },
+  { key: 'debit', label: 'Debit or withdrawal' },
+  { key: 'credit', label: 'Credit or deposit' },
+  { key: 'payee', label: 'Payee or merchant' },
+  { key: 'note', label: 'Note or narration' },
+  { key: 'category', label: 'Category' },
+  { key: 'account', label: 'Account or wallet' },
 ];
+
+/** One CSV format. A radio, so the choice is announced and shown with a check, not just a tint. */
+function PresetOption({ name, description, selected, onSelect }: { name: string; description: string; selected: boolean; onSelect: () => void }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      onClick={onSelect}
+      className="row flex min-h-14 w-full items-center gap-3 py-3 pr-4 pl-4 text-left transition-colors duration-150 hover:bg-press/60 active:bg-press [&:not(:last-child)]:shadow-[inset_0_-0.5px_0_0_var(--color-hairline)]"
+    >
+      <span className="min-w-0 flex-1">
+        <span className={`block text-body ${selected ? 'font-semibold' : ''}`}>{name}</span>
+        <span className="mt-0.5 block text-footnote text-ink-2">{description}</span>
+      </span>
+      <span className="grid size-6 shrink-0 place-items-center" aria-hidden>
+        {selected ? <Check size={18} weight="bold" className="text-tint" /> : null}
+      </span>
+    </button>
+  );
+}
+
+/** A previewed row: tap to include or leave it out. */
+function PreviewRow({ item, category, onToggle }: { item: ImportPreviewItem; category: string; onToggle: () => void }) {
+  const Mark = item.selected ? CheckCircle : Circle;
+  return (
+    <li>
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={item.selected}
+        onClick={onToggle}
+        className="row flex min-h-14 w-full items-center gap-3 py-2.5 pr-4 pl-4 text-left transition-colors duration-150 hover:bg-press/60 active:bg-press"
+      >
+        <Mark size={24} weight={item.selected ? 'fill' : 'regular'} className={`shrink-0 ${item.selected ? 'text-tint' : 'text-ink-3'}`} aria-hidden />
+        <span className="min-w-0 flex-1">
+          <span className={`block break-words text-body ${item.selected ? 'font-medium' : 'text-ink-2'}`}>{item.payee}</span>
+          <span className="mt-0.5 block text-footnote text-ink-2">
+            {fmtDateShort(item.row.date)} · {category}
+          </span>
+          {item.duplicate ? (
+            <span className="mt-1.5 block">
+              <Pill tone="warning" icon={<Warning size={12} weight="fill" />}>
+                Looks like a duplicate
+              </Pill>
+            </span>
+          ) : null}
+        </span>
+        <Amount value={item.row.amount} currency={item.row.currency} kind={item.row.kind === 'transfer' ? 'transfer' : item.row.kind === 'income' ? 'income' : item.row.kind === 'expense' ? 'expense' : 'neutral'} size="body" />
+      </button>
+    </li>
+  );
+}
 
 export function ImportWizard() {
   const nav = useNavigate();
@@ -37,16 +108,15 @@ export function ImportWizard() {
   const categories = useCategories();
   const profile = useProfile();
 
-  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
+  const [step, setStep] = useState<Step>(1);
   const [preset, setPreset] = useState<CsvPresetId>('bank_generic');
   const [rawCsv, setRawCsv] = useState<string>('');
   const [fileName, setFileName] = useState<string | null>(null);
-  const [defaultAccountId, setDefaultAccountId] = useState<string>(
-    () => profile?.settings.default_account_id ?? accounts[0]?.id ?? '',
-  );
+  const [defaultAccountId, setDefaultAccountId] = useState<string>(() => profile?.settings.default_account_id ?? accounts[0]?.id ?? '');
   const [mappingOverrides, setMappingOverrides] = useState<Partial<CsvColumnMapping>>({});
   const [items, setItems] = useState<ImportPreviewItem[]>([]);
-  const [importedCount, setImportedCount] = useState<number | null>(null);
+  const [result, setResult] = useState<ImportResult | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const headers = useMemo(() => {
     const table = parseCsvTable(rawCsv);
@@ -64,15 +134,18 @@ export function ImportWizard() {
     return table[0].map((h) => h.trim());
   }, [rawCsv]);
 
-  const resolvedMapping = useMemo(
-    () => resolveColumnMapping(headers, preset, mappingOverrides),
-    [headers, preset, mappingOverrides],
-  );
+  const resolvedMapping = useMemo(() => resolveColumnMapping(headers, preset, mappingOverrides), [headers, preset, mappingOverrides]);
+  const catMap = useMemo(() => new Map(categories.map((c) => [c.id, c.name])), [categories]);
+  const colOptions = useMemo(() => [{ value: '', label: 'Not used' }, ...headers.map((h) => ({ value: h, label: h }))], [headers]);
 
-  const catMap = useMemo(
-    () => new Map(categories.map((c) => [c.id, c.name])),
-    [categories],
-  );
+  const selectedCount = useMemo(() => items.filter((i) => i.selected).length, [items]);
+  const duplicateCount = useMemo(() => items.filter((i) => i.duplicate).length, [items]);
+  const ruleMatchCount = useMemo(() => items.filter((i) => i.matchedRuleIds.length > 0).length, [items]);
+
+  const goTo = (next: Step) => {
+    setStep(next);
+    window.scrollTo({ top: 0 });
+  };
 
   const handleFileUpload = (file: File | undefined) => {
     if (!file) return;
@@ -83,11 +156,11 @@ export function ImportWizard() {
       setRawCsv(content);
       const table = parseCsvTable(content);
       if (table.length > 0) {
-        const autoPreset = detectCsvPreset(table[0]);
-        setPreset(autoPreset);
+        setPreset(detectCsvPreset(table[0]));
         setMappingOverrides({});
       }
     };
+    reader.onerror = () => toast('Could not read that file. Try another one or paste the rows.', { tone: 'error' });
     reader.readAsText(file);
   };
 
@@ -98,461 +171,227 @@ export function ImportWizard() {
     setMappingOverrides({});
   };
 
-  const goToStep2 = () => {
-    if (!rawCsv.trim()) return;
-    setStep(2);
-  };
-
-  const goToStep3 = () => {
+  const goToPreview = () => {
     const preview = prepareCsvImportPreview(rawCsv, {
       preset,
       mapping: resolvedMapping,
       defaultAccountId: (defaultAccountId || null) as UUID | null,
     });
     setItems(preview.items);
-    setImportedCount(null);
-    setStep(3);
+    setResult(null);
+    goTo(3);
   };
 
   const toggleItem = (idx: number) => {
-    setItems((prev) =>
-      prev.map((it, i) => (i === idx ? { ...it, selected: !it.selected } : it)),
-    );
+    haptic();
+    setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, selected: !it.selected } : it)));
   };
-
-  const selectedCount = useMemo(
-    () => items.filter((i) => i.selected).length,
-    [items],
-  );
-  const duplicateCount = useMemo(
-    () => items.filter((i) => i.duplicate).length,
-    [items],
-  );
-  const ruleMatchCount = useMemo(
-    () => items.filter((i) => i.matchedRuleIds.length > 0).length,
-    [items],
-  );
 
   const handleConfirmImport = () => {
-    const created = commitCsvImport(items, preset);
-    setImportedCount(created.length);
+    setErrorMsg(null);
+    try {
+      const { created, undo } = commitCsvImport(items, preset);
+      haptic('success');
+      setResult({ count: created.length, undone: false });
+      toast(`Added ${plural(created.length, 'entry', 'entries')} to your review inbox`, {
+        action: {
+          label: 'Undo',
+          run: () => {
+            undo();
+            setResult((r) => (r ? { ...r, undone: true } : r));
+          },
+        },
+      });
+    } catch (err) {
+      haptic('warning');
+      setErrorMsg(err instanceof Error ? err.message : 'Could not add the entries. Try again.');
+    }
   };
 
-  const colOptions = useMemo(
-    () => [
-      { value: '', label: '— Not mapped —' },
-      ...headers.map((h) => ({ value: h, label: h })),
-    ],
-    [headers],
-  );
+  const presetKeys = Object.keys(CSV_PRESETS) as Array<Exclude<CsvPresetId, 'custom'>>;
 
   return (
-    <Screen
-      title="Import CSV"
-      subtitle="Bring statements or exports from other apps into your inbox"
-      back
-    >
-      <div
-        style={{
-          display: 'flex',
-          gap: 6,
-          flexWrap: 'wrap',
-          marginBottom: 16,
-        }}
-      >
-        {STEP_LABELS.map((label, idx) => {
-          const sNum = (idx + 1) as 1 | 2 | 3 | 4;
-          const active = step === sNum;
-          return (
-            <Pill key={label} tone={active ? 'accent' : 'neutral'}>
-              {label}
-            </Pill>
-          );
-        })}
-      </div>
+    <Screen title="Import CSV" subtitle="Bring in a bank statement or another app's export" back="Settings" backTo="/settings">
+      <p className="mb-4 px-1 text-footnote text-ink-2" aria-live="polite">
+        <span className="num">Step {step} of 4</span> · {STEP_LABELS[step - 1]}
+      </p>
 
       {step === 1 && (
         <>
-          <Section
-            title="Step 1 · Choose format & file"
-            subtitle="Pick an app preset or generic bank statement CSV"
-          >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {(Object.keys(CSV_PRESETS) as Array<Exclude<CsvPresetId, 'custom'>>).map(
-                (key) => {
-                  const p = CSV_PRESETS[key];
-                  const selected = preset === p.id;
-                  return (
-                    <Card
-                      key={p.id}
-                      onClick={() => {
-                        setPreset(p.id);
-                        setMappingOverrides({});
-                      }}
-                      style={{
-                        cursor: 'pointer',
-                        border: selected
-                          ? '1px solid var(--accent)'
-                          : '1px solid var(--border-subtle)',
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 8,
-                        }}
-                      >
-                        <div>
-                          <div style={{ fontWeight: 600, fontSize: 'var(--text-base)' }}>
-                            {p.name}
-                          </div>
-                          <div
-                            style={{
-                              fontSize: 'var(--text-xs)',
-                              color: 'var(--ink-secondary)',
-                            }}
-                          >
-                            {p.description}
-                          </div>
-                        </div>
-                        {selected && <Pill tone="accent">Selected</Pill>}
-                      </div>
-                    </Card>
-                  );
-                },
-              )}
+          <Section title="Format" footer="Pick the app the file came from. A plain bank statement works with the first option.">
+            <div role="radiogroup" aria-label="CSV format">
+              {presetKeys.map((key) => {
+                const p = CSV_PRESETS[key];
+                return (
+                  <PresetOption
+                    key={p.id}
+                    name={p.name}
+                    description={p.description}
+                    selected={preset === p.id}
+                    onSelect={() => {
+                      setPreset(p.id);
+                      setMappingOverrides({});
+                    }}
+                  />
+                );
+              })}
             </div>
           </Section>
 
-          <Section title="Upload CSV or paste contents">
-            <Card>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-                  <label
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      padding: '8px 14px',
-                      borderRadius: 'var(--r-md)',
-                      background: 'var(--bg-sunken)',
-                      border: '1px solid var(--border-subtle)',
-                      fontSize: 'var(--text-sm)',
-                      fontWeight: 500,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <Icon name="upload" size={15} />
-                    <span>{fileName ?? 'Choose CSV file'}</span>
-                    <input
-                      type="file"
-                      accept=".csv,text/csv,text/plain"
-                      style={{ display: 'none' }}
-                      onChange={(e) => handleFileUpload(e.target.files?.[0])}
-                    />
-                  </label>
-                  <Button size="sm" variant="ghost" onClick={handleLoadSample}>
-                    Load sample CSV
-                  </Button>
-                </div>
-
-                <TextArea
-                  label="CSV contents"
-                  rows={5}
-                  value={rawCsv}
-                  onChange={(e) => setRawCsv(e.target.value)}
-                  placeholder="Date,Narration,Debit,Credit..."
-                />
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <Button
-                    variant="primary"
-                    disabled={!rawCsv.trim()}
-                    onClick={goToStep2}
-                  >
-                    Next: Map columns
-                  </Button>
-                </div>
+          <Section title="File" footer="The file is read on this device. Nothing is added until the last step.">
+            <Block>
+              <div className="flex flex-wrap items-center gap-2">
+                <FilePicker label={fileName ?? 'Choose a CSV file'} accept=".csv,text/csv,text/plain" onFile={handleFileUpload} />
+                <Button size="sm" variant="plain" onClick={handleLoadSample}>
+                  Try a sample
+                </Button>
               </div>
-            </Card>
+              <TextArea label="Or paste the rows" rows={5} value={rawCsv} onChange={(e) => setRawCsv(e.target.value)} placeholder="Date,Narration,Debit,Credit" spellCheck={false} autoCapitalize="none" />
+            </Block>
           </Section>
+
+          <div className="section-gap">
+            <Button variant="primary" size="lg" block disabled={!rawCsv.trim()} onClick={() => goTo(2)}>
+              Next: match columns
+            </Button>
+          </div>
         </>
       )}
 
       {step === 2 && (
-        <Section
-          title="Step 2 · Map columns"
-          subtitle="Verify how your CSV headers map to Money Follows fields"
-        >
-          <Card>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <SelectField
-                label="Default target account"
-                value={defaultAccountId}
-                onChange={(e) => setDefaultAccountId(e.target.value)}
-                options={accounts.map((a) => ({ value: a.id, label: a.name }))}
-              />
+        <>
+          <Section title="Account" footer="Rows without an account of their own go here.">
+            <Block>
+              {accounts.length === 0 ? (
+                <p className="text-subhead text-ink-2">Add an account first, then come back to import.</p>
+              ) : (
+                <SelectField label="Add rows to" value={defaultAccountId} onChange={(e) => setDefaultAccountId(e.target.value)} options={accounts.map((a) => ({ value: a.id, label: a.name }))} />
+              )}
+            </Block>
+          </Section>
 
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))',
-                  gap: 10,
-                }}
-              >
-                <SelectField
-                  label="Date column"
-                  value={resolvedMapping.date ?? ''}
-                  onChange={(e) =>
-                    setMappingOverrides((m) => ({ ...m, date: e.target.value || undefined }))
-                  }
-                  options={colOptions}
-                />
-                <SelectField
-                  label="Amount column (single)"
-                  value={resolvedMapping.amount ?? ''}
-                  onChange={(e) =>
-                    setMappingOverrides((m) => ({ ...m, amount: e.target.value || undefined }))
-                  }
-                  options={colOptions}
-                />
-                <SelectField
-                  label="Debit / Withdrawal column"
-                  value={resolvedMapping.debit ?? ''}
-                  onChange={(e) =>
-                    setMappingOverrides((m) => ({ ...m, debit: e.target.value || undefined }))
-                  }
-                  options={colOptions}
-                />
-                <SelectField
-                  label="Credit / Deposit column"
-                  value={resolvedMapping.credit ?? ''}
-                  onChange={(e) =>
-                    setMappingOverrides((m) => ({ ...m, credit: e.target.value || undefined }))
-                  }
-                  options={colOptions}
-                />
-                <SelectField
-                  label="Payee / Merchant column"
-                  value={resolvedMapping.payee ?? ''}
-                  onChange={(e) =>
-                    setMappingOverrides((m) => ({ ...m, payee: e.target.value || undefined }))
-                  }
-                  options={colOptions}
-                />
-                <SelectField
-                  label="Note / Narration column"
-                  value={resolvedMapping.note ?? ''}
-                  onChange={(e) =>
-                    setMappingOverrides((m) => ({ ...m, note: e.target.value || undefined }))
-                  }
-                  options={colOptions}
-                />
-                <SelectField
-                  label="Category column"
-                  value={resolvedMapping.category ?? ''}
-                  onChange={(e) =>
-                    setMappingOverrides((m) => ({ ...m, category: e.target.value || undefined }))
-                  }
-                  options={colOptions}
-                />
-                <SelectField
-                  label="Account / Wallet column"
-                  value={resolvedMapping.account ?? ''}
-                  onChange={(e) =>
-                    setMappingOverrides((m) => ({ ...m, account: e.target.value || undefined }))
-                  }
-                  options={colOptions}
-                />
+          <Section title="Columns" footer="Check how your file's headings map to Money Follows. Most files need no changes.">
+            <Block>
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-3">
+                {COLUMN_FIELDS.map(({ key, label }) => (
+                  <SelectField
+                    key={key}
+                    label={label}
+                    value={resolvedMapping[key] ?? ''}
+                    onChange={(e) => setMappingOverrides((m) => ({ ...m, [key]: e.target.value || undefined }))}
+                    options={colOptions}
+                  />
+                ))}
               </div>
+            </Block>
+          </Section>
 
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  marginTop: 8,
-                }}
-              >
-                <Button variant="ghost" onClick={() => setStep(1)}>
-                  Back
-                </Button>
-                <Button variant="primary" onClick={goToStep3}>
-                  Next: Preview & deduplicate
-                </Button>
-              </div>
-            </div>
-          </Card>
-        </Section>
+          <div className="section-gap flex gap-2">
+            <Button variant="gray" size="lg" onClick={() => goTo(1)}>
+              Back
+            </Button>
+            <Button variant="primary" size="lg" className="flex-1" onClick={goToPreview}>
+              Next: check the rows
+            </Button>
+          </div>
+        </>
       )}
 
       {step === 3 && (
-        <Section
-          title="Step 3 · Preview & deduplicate"
-          subtitle="Nothing is saved yet. Duplicates are unchecked automatically."
-        >
-          <Card style={{ marginBottom: 12 }}>
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                flexWrap: 'wrap',
-                gap: 8,
-              }}
-            >
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                <Pill tone="accent">{selectedCount} selected to import</Pill>
-                <Pill>{duplicateCount} duplicates skipped</Pill>
-                {ruleMatchCount > 0 && (
-                  <Pill tone="positive">{ruleMatchCount} categorised by rules</Pill>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <Button variant="ghost" size="sm" onClick={() => setStep(2)}>
-                  Back
-                </Button>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  disabled={selectedCount === 0}
-                  onClick={() => setStep(4)}
-                >
-                  Continue ({selectedCount})
-                </Button>
-              </div>
-            </div>
-          </Card>
-
+        <>
           {items.length === 0 ? (
             <Empty
-              title="No valid rows found"
-              body="Check your column mappings in Step 2 to ensure Date and Amount/Debit/Credit columns match."
+              title="No rows found"
+              body="Check that Date and an amount, debit or credit column are matched in the last step."
+              action={
+                <Button variant="tinted" onClick={() => goTo(2)}>
+                  Back to columns
+                </Button>
+              }
             />
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {items.map((item, idx) => (
-                <Card
-                  key={`${item.row.dedupeKey}-${idx}`}
-                  onClick={() => toggleItem(idx)}
-                  style={{
-                    cursor: 'pointer',
-                    opacity: item.selected ? 1 : 0.55,
-                    padding: 12,
-                  }}
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 10,
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                      <input
-                        type="checkbox"
-                        checked={item.selected}
-                        onChange={() => toggleItem(idx)}
-                        onClick={(e) => e.stopPropagation()}
-                        aria-label={`Select ${item.payee}`}
-                      />
-                      <div>
-                        <div style={{ fontWeight: 600, fontSize: 'var(--text-base)' }}>
-                          {item.payee}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 'var(--text-xs)',
-                            color: 'var(--ink-secondary)',
-                          }}
-                        >
-                          {new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${item.row.date}T12:00:00Z`))}
-                          {item.categoryId
-                            ? ` · ${catMap.get(item.categoryId) ?? 'Categorised'}`
-                            : ' · Uncategorised'}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {item.duplicate && <Pill tone="warning">Duplicate</Pill>}
-                      <Amount
-                        value={item.row.amount}
-                        kind={item.row.kind}
-                        size="sm"
-                        weight={600}
-                      />
-                    </div>
-                  </div>
-                </Card>
-              ))}
-            </div>
+            <>
+              <p className="mb-3 px-1 text-subhead text-ink-2" aria-live="polite">
+                <span className="font-semibold text-ink num">{selectedCount}</span> of {items.length} will be added.
+                {duplicateCount > 0 ? ` ${plural(duplicateCount, 'row')} look like entries you already have and start unchecked.` : ''}
+                {ruleMatchCount > 0 ? ` Your rules sorted ${ruleMatchCount}.` : ''}
+              </p>
+              <Section footer="Tap a row to include or leave it out.">
+                <ul>
+                  {items.map((item, idx) => (
+                    <PreviewRow
+                      key={`${item.row.dedupeKey}-${item.row.rowIndex}`}
+                      item={item}
+                      category={item.categoryId ? (catMap.get(item.categoryId) ?? 'Categorised') : 'Uncategorised'}
+                      onToggle={() => toggleItem(idx)}
+                    />
+                  ))}
+                </ul>
+              </Section>
+              <div className="section-gap flex gap-2">
+                <Button variant="gray" size="lg" onClick={() => goTo(2)}>
+                  Back
+                </Button>
+                <Button variant="primary" size="lg" className="flex-1" disabled={selectedCount === 0} onClick={() => goTo(4)}>
+                  Continue with {selectedCount}
+                </Button>
+              </div>
+            </>
           )}
-        </Section>
+        </>
       )}
 
-      {step === 4 && (
-        <Section
-          title="Step 4 · Confirm import into inbox"
-          subtitle="Imported entries land in your inbox so you can review or undo in one tap"
-        >
-          <Card>
-            {importedCount === null ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                <div style={{ fontSize: 'var(--text-base)', fontWeight: 600 }}>
-                  Ready to import {selectedCount}{' '}
-                  {selectedCount === 1 ? 'entry' : 'entries'} into your inbox
-                </div>
-                <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-secondary)' }}>
-                  Each imported entry is marked for review and given a deterministic deduplication key so re-uploading the same file will never create duplicates.
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <Button variant="ghost" onClick={() => setStep(3)}>
-                    Back to preview
-                  </Button>
-                  <Button
-                    variant="primary"
-                    disabled={selectedCount === 0}
-                    onClick={handleConfirmImport}
-                  >
-                    Confirm & import {selectedCount}{' '}
-                    {selectedCount === 1 ? 'entry' : 'entries'}
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div
-                  style={{
-                    fontWeight: 600,
-                    fontSize: 'var(--text-md)',
-                    color: 'var(--pos-ink)',
-                  }}
-                >
-                  Imported {importedCount}{' '}
-                  {importedCount === 1 ? 'entry' : 'entries'} into your inbox.
-                </div>
-                <div style={{ display: 'flex', gap: 8 }}>
+      {step === 4 &&
+        (result === null ? (
+          <>
+            <Section
+              title="Ready"
+              footer="They land in your review inbox marked for review, so you can check each one. You can undo right after."
+            >
+              <Block>
+                <p className="text-headline font-semibold">Add {plural(selectedCount, 'entry', 'entries')} to your review inbox</p>
+                {errorMsg ? (
+                  <p role="alert" className="flex items-start gap-2 text-subhead font-medium text-bad">
+                    <Warning size={18} weight="fill" className="mt-px shrink-0" aria-hidden />
+                    {errorMsg}
+                  </p>
+                ) : null}
+              </Block>
+            </Section>
+            <div className="section-gap flex gap-2">
+              <Button variant="gray" size="lg" onClick={() => goTo(3)}>
+                Back
+              </Button>
+              <Button variant="primary" size="lg" className="flex-1" disabled={selectedCount === 0} onClick={handleConfirmImport}>
+                Add {selectedCount}
+              </Button>
+            </div>
+          </>
+        ) : (
+          <Empty
+            title={result.undone ? 'Import undone' : `Added ${plural(result.count, 'entry', 'entries')}`}
+            body={result.undone ? 'Nothing from this file is in your ledger.' : 'They are in your review inbox, waiting for a look.'}
+            action={
+              <div className="flex flex-wrap justify-center gap-2">
+                {result.undone ? null : (
                   <Button variant="primary" onClick={() => nav('/inbox')}>
                     Review in inbox
                   </Button>
-                  <Button
-                    variant="ghost"
-                    onClick={() => {
-                      setImportedCount(null);
-                      setStep(1);
-                    }}
-                  >
-                    Import another file
-                  </Button>
-                </div>
+                )}
+                <Button
+                  variant="tinted"
+                  onClick={() => {
+                    setResult(null);
+                    setItems([]);
+                    goTo(1);
+                  }}
+                >
+                  Import another file
+                </Button>
               </div>
-            )}
-          </Card>
-        </Section>
-      )}
+            }
+          />
+        ))}
     </Screen>
   );
 }

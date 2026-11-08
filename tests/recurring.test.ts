@@ -3,7 +3,10 @@
 // the notification_log primary key). server.ts is mocked: it imports the Deno-only npm: client.
 
 import { describe, expect, it, vi } from 'vitest';
-import type { Goal, Recurring } from '@core/types.ts';
+import type { Goal, Profile, Recurring } from '@core/types.ts';
+import { emptyRows, markSending, useDB } from '@/data/store';
+import { markPaid, MissingFxRateError } from '@/features/recurring/data';
+import { mergeFxRows } from '@/features/settings/fx';
 
 vi.mock('../supabase/functions/_shared/server.ts', () => ({
   adminClient: () => {
@@ -422,5 +425,51 @@ describe('notification kinds', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect((await dueFor(ctxFor(db, '2026-11-07', 9 * 60), [broken, billsKind])).map((n) => n.key)).toEqual(['bill:rent:2026-11-09']);
     spy.mockRestore();
+  });
+});
+
+describe('markPaid on a foreign-currency rule', () => {
+  const profile: Profile = {
+    id: 'u', display_name: null, timezone: 'Asia/Kolkata', base_currency: 'INR', number_format: 'indian', month_start_day: 1, week_start: 1,
+    upi_id: null, upi_name: null, settings: {}, onboarded_at: '2026-01-01T00:00:00Z',
+  };
+  const at = { occurredAt: '2026-11-09T05:00:00.000Z' };
+  const seed = (r: Recurring) => {
+    markSending(null);
+    useDB.setState({ userId: 'u', profile, rows: { ...emptyRows(), recurrings: { [r.id]: r } }, outbox: [] });
+  };
+  const posted = () => Object.values(useDB.getState().rows.transactions);
+
+  it('books $10 at the cached rate, not 1:1 (not ₹10.00), and sends it to review', () => {
+    mergeFxRows([{ day: '2026-11-08', base: 'USD', quote: 'INR', rate: 84.25 }]);
+    const r = rule({ id: 'usd-sub', currency: 'USD', amount: 1000 });
+    seed(r);
+    expect(markPaid(r, '2026-11-09', at).created).toBe(true);
+    expect(posted()).toHaveLength(1);
+    expect(posted()[0]).toMatchObject({ currency: 'USD', amount: 1000, fx_rate: 84.25, amount_base: 84_250, needs_review: true });
+  });
+
+  it('falls back to the offline reference rate when no cached rate exists', () => {
+    const r = rule({ id: 'eur-sub', currency: 'EUR', amount: 1000 });
+    seed(r);
+    markPaid(r, '2026-11-09', at);
+    expect(posted()[0].fx_rate).toBe(91.2);
+    expect(posted()[0].amount_base).toBe(91_200);
+  });
+
+  it('refuses with a clear error and writes nothing when there is no rate at all', () => {
+    const r = rule({ id: 'zar-sub', currency: 'ZAR', amount: 1000 });
+    seed(r);
+    expect(() => markPaid(r, '2026-11-09', at)).toThrow(MissingFxRateError);
+    expect(() => markPaid(r, '2026-11-09', at)).toThrow(/No exchange rate from ZAR to INR/);
+    expect(posted()).toHaveLength(0);
+    expect(useDB.getState().rows.recurrings['zar-sub'].next_due).toBe('2026-11-09'); // not advanced
+  });
+
+  it('a base-currency rule still needs no rate', () => {
+    const r = rule({ id: 'inr-sub' });
+    seed(r);
+    markPaid(r, '2026-11-09', at);
+    expect(posted()[0]).toMatchObject({ currency: 'INR', fx_rate: 1, amount_base: 11_900, needs_review: false });
   });
 });

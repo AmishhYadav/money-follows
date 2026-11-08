@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  escapeCsvCell,
+  parseCsvDate,
   detectCsvPreset,
   parseCsv,
   parseCsvTable,
@@ -98,5 +100,85 @@ describe('core/csv — RFC-4180 edge cases and app presets', () => {
     expect(res.rows[0].dedupeKey).toBe('ref:431211223344');
     expect(res.rows[1].amount).toBe(12500000);
     expect(res.rows[1].kind).toBe('income');
+  });
+});
+
+describe('core/csv — formula injection', () => {
+  it('prefixes an apostrophe to text that a spreadsheet would run, and only to text', () => {
+    expect(escapeCsvCell('=SUM(A1)')).toBe("'=SUM(A1)");
+    expect(escapeCsvCell('+91 98765')).toBe("'+91 98765");
+    expect(escapeCsvCell('-cmd')).toBe("'-cmd");
+    expect(escapeCsvCell('@home')).toBe("'@home");
+    expect(escapeCsvCell('\tTabbed')).toBe("'\tTabbed");
+    expect(escapeCsvCell('\rCR')).toBe('"\'\rCR"');
+    // numeric cells stay numeric
+    expect(escapeCsvCell('-240.00')).toBe('-240.00');
+    expect(escapeCsvCell('+5')).toBe('+5');
+    expect(escapeCsvCell(-240)).toBe('-240');
+    expect(escapeCsvCell('Plain')).toBe('Plain');
+    expect(escapeCsvCell('')).toBe('');
+  });
+
+  it('round-trips our own escaped text through parseCsv', () => {
+    const csv = serializeCsv(['Date', 'Payee', 'Note', 'Amount'], [['2026-11-05', '=1+1', '@x', '-240.00']]);
+    const res = parseCsv(csv);
+    expect(res.rows[0].payee).toContain('1+1');
+    expect(res.rows[0].raw.Payee).toBe('=1+1');
+    expect(res.rows[0].raw.Note).toBe('@x');
+    expect(res.rows[0].amount).toBe(24000);
+  });
+
+  it('keeps a genuine leading apostrophe', () => {
+    const res = parseCsv("Date,Payee,Amount\n2026-11-05,'Quick Mart,100");
+    expect(res.rows[0].raw.Payee).toBe("'Quick Mart");
+  });
+});
+
+describe('core/csv — signed amounts, timestamps, quoting, kind column', () => {
+  it('reads a single signed Amount column: negatives are expenses, positives income', () => {
+    const res = parseCsv('Date,Narration,Amount\n2026-11-05,Swiggy,-250.00\n2026-11-01,Salary,50000.00');
+    expect(res.rows.map((r) => [r.kind, r.amount])).toEqual([['expense', 25000], ['income', 5000000]]);
+  });
+
+  it('keeps an all-positive amount column as expenses (no sign information)', () => {
+    const res = parseCsv('Date,Narration,Amount\n2026-11-05,Swiggy,250.00\n2026-11-06,Zomato,120.00');
+    expect(res.rows.map((r) => r.kind)).toEqual(['expense', 'expense']);
+  });
+
+  it('does not apply the signed rule when a direction column exists', () => {
+    const res = parseCsv('Date,Narration,Amount,Type\n2026-11-05,Swiggy,-250.00,Expense\n2026-11-06,Refund,50.00,Income');
+    expect(res.rows.map((r) => r.kind)).toEqual(['expense', 'income']);
+  });
+
+  it('reads the Kind column of our own export (income and transfer survive)', () => {
+    const csv = 'Date,Kind,Amount,Payee\n2026-11-05,income,100.00,Pay\n2026-11-06,transfer,50.00,Move\n2026-11-07,expense,10.00,Tea';
+    expect(parseCsv(csv).rows.map((r) => r.kind)).toEqual(['income', 'transfer', 'expense']);
+  });
+
+  it('splits `a, "b,c"` (space before the opening quote) into two cells', () => {
+    expect(parseCsvTable('a, "b,c"')).toEqual([['a', 'b,c']]);
+    expect(parseCsvTable('x,  "he said ""hi"""')).toEqual([['x', 'he said "hi"']]);
+  });
+
+  it('converts ISO instants with Z or an offset to the owner timezone', () => {
+    expect(parseCsvDate('2026-11-07T20:00:00Z', 'Asia/Kolkata')).toBe('2026-11-08');
+    expect(parseCsvDate('2026-11-07T20:00:00Z', 'UTC')).toBe('2026-11-07');
+    expect(parseCsvDate('2026-11-07T23:30:00-05:00', 'Asia/Kolkata')).toBe('2026-11-08');
+    expect(parseCsvDate('2026-11-07T20:00:00+05:30', 'Asia/Kolkata')).toBe('2026-11-07');
+    // naive timestamps are already local: the date prefix wins
+    expect(parseCsvDate('2026-11-07T20:00:00', 'Asia/Kolkata')).toBe('2026-11-07');
+    expect(parseCsvDate('2026-11-07', 'Asia/Kolkata')).toBe('2026-11-07');
+  });
+
+  it('applies the timezone option in parseCsv', () => {
+    const csv = 'Date,Narration,Amount\n2026-11-07T20:00:00Z,Late night,-10.00';
+    expect(parseCsv(csv, { timeZone: 'Asia/Kolkata' }).rows[0].date).toBe('2026-11-08');
+  });
+
+  it('scales amounts for currencies that do not have two decimals', () => {
+    const csv = 'Date,Narration,Amount,Currency\n2026-11-05,Ramen,1500,JPY\n2026-11-05,Coffee,12.50,USD';
+    const rows = parseCsv(csv).rows;
+    expect(rows[0].amount).toBe(1500);
+    expect(rows[1].amount).toBe(1250);
   });
 });

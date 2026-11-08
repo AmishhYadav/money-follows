@@ -27,6 +27,8 @@ class FakeQuery implements PromiseLike<Result> {
   private action: 'select' | 'insert' | 'update' | 'delete' = 'select';
   private payload: Row[] = [];
   private singleMode: 'single' | 'maybe' | null = null;
+  private orderBy: { column: string; ascending: boolean } | null = null;
+  private limitTo: number | null = null;
 
   constructor(private db: FakeAdmin, private tableName: string) {}
 
@@ -37,6 +39,9 @@ class FakeQuery implements PromiseLike<Result> {
   eq(column: string, value: unknown): this { this.filters.push((row) => row[column] === value); return this; }
   is(column: string, value: unknown): this { this.filters.push((row) => (row[column] ?? null) === value); return this; }
   gte(column: string, value: string): this { this.filters.push((row) => String(row[column] ?? '') >= value); return this; }
+  lte(column: string, value: string): this { this.filters.push((row) => String(row[column] ?? '') <= value); return this; }
+  order(column: string, opts: { ascending?: boolean } = {}): this { this.orderBy = { column, ascending: opts.ascending !== false }; return this; }
+  limit(n: number): this { this.limitTo = n; return this; }
   lt(column: string, value: string): this { this.filters.push((row) => String(row[column] ?? '') < value); return this; }
   maybeSingle(): this { this.singleMode = 'maybe'; return this; }
   single(): this { this.singleMode = 'single'; return this; }
@@ -45,6 +50,9 @@ class FakeQuery implements PromiseLike<Result> {
     const rows = this.db.table(this.tableName);
     const matches = (row: Row) => this.filters.every((filter) => filter(row));
     if (this.action === 'insert') {
+      if (this.db.failInsertOn.includes(this.tableName)) {
+        return { data: null, error: { code: 'XX000', message: 'secret relation "transactions" violates something internal' } };
+      }
       const inserted = this.payload.map((row) => ({ id: row.id ?? crypto.randomUUID(), deleted_at: null, ...row }));
       rows.push(...inserted);
       return { data: this.singleMode ? inserted[0] ?? null : inserted, error: null };
@@ -58,7 +66,12 @@ class FakeQuery implements PromiseLike<Result> {
       this.db.tables[this.tableName] = rows.filter((row) => !matches(row));
       return { data: null, error: null };
     }
-    const found = rows.filter(matches).map((row) => ({ ...row }));
+    let found = rows.filter(matches).map((row) => ({ ...row }));
+    if (this.orderBy) {
+      const { column, ascending } = this.orderBy;
+      found = found.sort((a, b) => (String(a[column]) < String(b[column]) ? -1 : 1) * (ascending ? 1 : -1));
+    }
+    if (this.limitTo !== null) found = found.slice(0, this.limitTo);
     if (this.singleMode === 'maybe') return { data: found[0] ?? null, error: null };
     if (this.singleMode === 'single') return { data: found[0] ?? null, error: found.length ? null : { message: 'Row not found' } };
     return { data: found, error: null };
@@ -74,6 +87,7 @@ class FakeQuery implements PromiseLike<Result> {
 
 class FakeAdmin {
   tables: Record<string, Row[]> = {};
+  failInsertOn: string[] = [];
   table(name: string): Row[] { return (this.tables[name] ??= []); }
   from(name: string): FakeQuery { return new FakeQuery(this, name); }
 }
@@ -149,28 +163,23 @@ describe('capture handler', () => {
     expect(db.table('access_tokens')[0].last_used_at).toBeTruthy();
   });
 
-  it('sends capture notices with the Vault-compatible VAPID key shape', async () => {
+  it('sends no push itself: the tick sends exactly one capture notice', async () => {
     const db = await makeAdmin();
     (db.table('profiles')[0].settings as { notify: { captures: boolean } }).notify.captures = true;
     db.tables.push_subscriptions = [{
       id: 'push-1', user_id: OWNER, endpoint: 'https://push.example.test/subscription', p256dh: 'public-key', auth: 'auth-secret',
     }];
-    const vapid = { publicKey: 'test-public', privateJwk: {} };
-    const sendPushFn = vi.fn(async () => ({ ok: true, status: 201, gone: false }));
+    const reads: string[] = [];
+    const realFrom = db.from.bind(db);
+    db.from = (name: string) => { reads.push(name); return realFrom(name); };
 
     const response = await serveCapture(
       post('https://example.test/functions/v1/api/capture/text', { text: '250 chai' }),
       db,
-      { now: NOW, vapid, sendPushFn },
+      { now: NOW },
     );
-
     expect(response.status).toBe(200);
-    expect(sendPushFn).toHaveBeenCalledWith(
-      { endpoint: 'https://push.example.test/subscription', p256dh: 'public-key', auth: 'auth-secret' },
-      expect.objectContaining({ url: '/inbox', tag: 'mf-capture' }),
-      vapid,
-      'mailto:hello@moneyfollows.app',
-    );
+    expect(reads).not.toContain('push_subscriptions');
   });
 
   it('rejects keys in query strings and skips promotional or OTP SMS without inserting', async () => {
@@ -254,5 +263,165 @@ describe('capture handler', () => {
     expect(txn?.to_account_id).toBe('acc-inr');
     expect(txn?.amount).toBe(1000); // $10.00 in cents
     expect(txn?.to_amount).toBe(84100); // 1000 * 84.1 = 84100 paise (₹841.00)
+  });
+
+  const CAPTURE_TEXT = 'https://example.test/functions/v1/api/capture/text';
+  const CAPTURE_SMS = 'https://example.test/functions/v1/api/capture/sms';
+  const ownerTxns = (db: FakeAdmin) => db.table('transactions').filter((r) => r.user_id === OWNER);
+
+  it('authenticates before reading the body, and no longer accepts a key inside it', async () => {
+    const db = await makeAdmin();
+    const req = new Request(CAPTURE_TEXT, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '250 chai', key: KEY }),
+    });
+    const res = await serveCapture(req, db, { now: NOW });
+    expect(res.status).toBe(401);
+    expect(req.bodyUsed).toBe(false);
+    expect(ownerTxns(db)).toHaveLength(0);
+  });
+
+  it('refuses oversized bodies with 413 and stores nothing', async () => {
+    const db = await makeAdmin();
+    const res = await serveCapture(post(CAPTURE_TEXT, { text: '250 chai', pad: 'x'.repeat(17 * 1024) }), db, { now: NOW });
+    expect(res.status).toBe(413);
+    expect(ownerTxns(db)).toHaveLength(0);
+  });
+
+  it('does not take SMS or quick text from the query string', async () => {
+    const db = await makeAdmin();
+    const sms = await serveCapture(post(`${CAPTURE_SMS}?sms=${encodeURIComponent('Rs.500.00 debited from A/c XX4821 to VPA a@okhdfc (UPI Ref No 431234567890)')}`, {}), db, { now: NOW });
+    expect(sms.status).toBe(400);
+    const text = await serveCapture(post(`${CAPTURE_TEXT}?text=250%20chai`, {}), db, { now: NOW });
+    expect(text.status).toBe(400);
+    expect(ownerTxns(db)).toHaveLength(0);
+  });
+
+  it('truncates payee to 80 and note to 500 characters instead of failing', async () => {
+    const db = await makeAdmin();
+    const res = await serveCapture(post(CAPTURE_TEXT, { text: `250 ${'x'.repeat(200)}`, note: 'n'.repeat(900) }), db, { now: NOW });
+    expect(res.status).toBe(200);
+    const row = ownerTxns(db)[0];
+    expect((row.payee as string).length).toBeLessThanOrEqual(80);
+    expect((row.note as string).length).toBe(500);
+  });
+
+  it('rejects absurd amounts with a plain sentence', async () => {
+    const db = await makeAdmin();
+    const res = await serveCapture(post(CAPTURE_TEXT, { text: '10000000000 chai' }), db, { now: NOW });
+    expect(res.status).toBe(422);
+    expect((await res.json()).error).toMatch(/too large/);
+    expect(ownerTxns(db)).toHaveLength(0);
+  });
+
+  it('never returns the raw database message', async () => {
+    const db = await makeAdmin();
+    db.failInsertOn = ['transactions'];
+    const res = await serveCapture(post(CAPTURE_TEXT, { text: '250 chai' }), db, { now: NOW });
+    expect(res.status).toBe(500);
+    const body = JSON.stringify(await res.json());
+    expect(body).not.toContain('secret relation');
+    expect(body).toContain('Try again');
+  });
+
+  it('keeps two identical purchases far apart, treats the same text within two minutes as a retry, and says so', async () => {
+    const db = await makeAdmin();
+    const first = await (await serveCapture(post(CAPTURE_TEXT, { text: '20 chai cash' }), db, { now: NOW })).json();
+    expect(first.sentence).toMatch(/^Logged /);
+
+    const retry = await (await serveCapture(post(CAPTURE_TEXT, { text: '20 chai cash' }), db, { now: new Date(NOW.getTime() + 30_000) })).json();
+    expect(retry.duplicate).toBe(true);
+    expect(retry.sentence).toMatch(/^Already logged /);
+    expect(ownerTxns(db)).toHaveLength(1);
+
+    const second = await (await serveCapture(post(CAPTURE_TEXT, { text: '20 chai cash' }), db, { now: new Date(NOW.getTime() + 10 * 60_000) })).json();
+    expect(second.duplicate).toBe(false);
+    expect(second.sentence).toMatch(/^Logged /);
+    expect(ownerTxns(db)).toHaveLength(2);
+  });
+
+  it('honours a client dedupe_key even for identical text', async () => {
+    const db = await makeAdmin();
+    const send = (at: number) => serveCapture(post(CAPTURE_TEXT, { text: '20 chai', dedupe_key: 'shortcut-run-1' }), db, { now: new Date(NOW.getTime() + at) });
+    await send(0);
+    const again = await (await send(60 * 60_000)).json();
+    expect(again.duplicate).toBe(true);
+    expect(ownerTxns(db)).toHaveLength(1);
+  });
+
+  const DEBIT = 'Rs.500.00 debited from A/c XX4821 on 07-11-26 to VPA rohan@okhdfc (UPI Ref No 431234567890).';
+  const CREDIT = 'Rs.500.00 credited to A/c XX1234 on 07-11-26 from VPA amish@okhdfc (UPI Ref No 431234567890).';
+
+  it('keeps both sides of an own-account transfer that share one UPI reference, and still dedupes a replay', async () => {
+    const db = await makeAdmin();
+    await serveCapture(post(CAPTURE_SMS, { sms: DEBIT }), db, { now: NOW });
+    await serveCapture(post(CAPTURE_SMS, { sms: CREDIT }), db, { now: NOW });
+    const rows = ownerTxns(db);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((r) => r.dedupe_key).sort()).toEqual(['upi:431234567890:cr', 'upi:431234567890:dr']);
+    expect(rows.map((r) => r.kind).sort()).toEqual(['expense', 'income']);
+
+    const replay = await (await serveCapture(post(CAPTURE_SMS, { sms: DEBIT }), db, { now: NOW })).json();
+    expect(replay.duplicate).toBe(true);
+    expect(replay.sentence).toMatch(/^Already captured/);
+    expect(ownerTxns(db)).toHaveLength(2);
+  });
+
+  it('books a credit-card payment received as a transfer into the card, not income', async () => {
+    const db = await makeAdmin();
+    db.tables.accounts = [{
+      id: 'acc-card', user_id: OWNER, name: 'HDFC Credit Card', type: 'credit_card', currency: 'INR',
+      institution: 'HDFC', last4: '4821', deleted_at: null, archived: false,
+    }];
+    await serveCapture(post(CAPTURE_SMS, {
+      sms: 'Payment of Rs.5,000.00 received on your HDFC Bank Credit Card ending 4821 on 07-11-2026. Thank you.',
+    }), db, { now: NOW });
+    const row = ownerTxns(db)[0];
+    expect(row).toBeDefined();
+    expect(row.kind).toBe('transfer');
+    expect(row.account_id).toBeNull();
+    expect(row.to_account_id).toBe('acc-card');
+    expect(row.needs_review).toBe(true);
+    expect(String(row.note)).toContain('pick the account');
+  });
+
+  describe('foreign currency rates', () => {
+    const usd = (id = 'acc-usd') => ({
+      id, user_id: OWNER, name: 'Chase Checking', type: 'bank', currency: 'USD', institution: 'Chase', last4: '9999', deleted_at: null, archived: false,
+    });
+
+    it('prefers the latest stored rate on or before the capture date over the built-in table', async () => {
+      const db = await makeAdmin();
+      db.tables.accounts = [usd()];
+      db.tables.fx_rates = [
+        { day: '2026-11-01', base: 'USD', quote: 'INR', rate: 80 },
+        { day: '2026-11-06', base: 'USD', quote: 'INR', rate: 85.5 },
+        { day: '2026-11-20', base: 'USD', quote: 'INR', rate: 99 },
+      ];
+      await serveCapture(post(CAPTURE_TEXT, { text: '10 coffee chase' }), db, { now: NOW });
+      const row = ownerTxns(db)[0];
+      expect(row.fx_rate).toBe(85.5);
+      expect(row.amount_base).toBe(85500);
+      expect((row.meta as Record<string, unknown>).fx_missing).toBeUndefined();
+    });
+
+    it('inverts the opposite pair when only that one is stored', async () => {
+      const db = await makeAdmin();
+      db.tables.accounts = [usd()];
+      db.tables.fx_rates = [{ day: '2026-11-06', base: 'INR', quote: 'USD', rate: 0.0125 }];
+      await serveCapture(post(CAPTURE_TEXT, { text: '10 coffee chase' }), db, { now: NOW });
+      expect(ownerTxns(db)[0].fx_rate).toBe(80);
+    });
+
+    it('flags fx_missing and keeps rate 1 when no rate is known anywhere', async () => {
+      const db = await makeAdmin();
+      db.tables.accounts = [{ ...usd('acc-xyz'), currency: 'XYZ', name: 'Odd Bank', institution: 'Odd' }];
+      await serveCapture(post(CAPTURE_TEXT, { text: '10 coffee odd' }), db, { now: NOW });
+      const row = ownerTxns(db)[0];
+      expect(row.fx_rate).toBe(1);
+      expect((row.meta as Record<string, unknown>).fx_missing).toBe(true);
+      expect(row.needs_review).toBe(true);
+    });
   });
 });

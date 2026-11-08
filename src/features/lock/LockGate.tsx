@@ -248,9 +248,13 @@ export function LockGate({ children }: { children?: ReactNode }) {
 
         <button
           type="button"
+          disabled={busy}
           onClick={() => {
-            clearLockState();
-            void signOut();
+            // Sign out first: dropping the lock before the session is gone would show the app meanwhile.
+            setBusy(true);
+            void signOut()
+              .then(() => clearLockState())
+              .finally(() => setBusy(false));
           }}
           className="min-h-11 px-3 py-2 text-footnote text-ink-2 hover:text-ink"
         >

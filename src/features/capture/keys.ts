@@ -3,7 +3,7 @@
 import { supabase } from '@/data/supabase';
 import { SUPABASE_URL } from '@/config';
 import { useDB, put, patch, newId } from '@/data/store';
-import { sha256Hex, dedupeKey, isDuplicate, smsHash } from '@core/dedupe';
+import { sha256Hex, smsHash } from '@core/dedupe';
 import { parseQuickText } from '@core/quicktext';
 import { parseSms } from '@core/sms';
 import { applyRules, matchPayeeMemory } from '@core/rules';
@@ -40,24 +40,46 @@ function writeStoredShortcutKey(entry: StoredShortcutKey | null): void {
   }
 }
 
+/**
+ * Forget the shortcut key kept on this device. Call it on sign-out and on Delete all data, so the
+ * next person (or the next account) on this browser never sees the previous owner's key.
+ */
+export function clearShortcutKey(): void {
+  writeStoredShortcutKey(null);
+}
+
 function randomHex(bytes: number): string {
   const buffer = new Uint8Array(bytes);
   crypto.getRandomValues(buffer);
   return Array.from(buffer, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
+/**
+ * Insert the new hash first, then delete the older ones: if the insert fails the existing key
+ * keeps working instead of leaving the owner with no key at all.
+ */
 async function saveShortcutHashOnServer(hash: string): Promise<void> {
   const userId = useDB.getState().userId;
   if (!userId) return;
-  const { error: deleteError } = await supabase.from('access_tokens').delete().eq('user_id', userId).eq('kind', 'shortcut');
-  if (deleteError) throw deleteError;
-  const { error: insertError } = await supabase.from('access_tokens').insert({
-    user_id: userId,
-    kind: 'shortcut',
-    label: 'Apple Shortcuts',
-    token_hash: hash,
-  });
+  const { data: inserted, error: insertError } = await supabase
+    .from('access_tokens')
+    .insert({
+      user_id: userId,
+      kind: 'shortcut',
+      label: 'Apple Shortcuts',
+      token_hash: hash,
+    })
+    .select('id')
+    .single();
   if (insertError) throw insertError;
+  const { error: deleteError } = await supabase
+    .from('access_tokens')
+    .delete()
+    .eq('user_id', userId)
+    .eq('kind', 'shortcut')
+    .neq('id', (inserted as { id: string }).id);
+  // The new key already works. An old key we failed to delete is worth reporting, not hiding.
+  if (deleteError) throw deleteError;
 }
 
 /** Shows the raw key once and stores only its SHA-256 digest in the owner's access_tokens rows. */
@@ -111,6 +133,15 @@ function liveRows<K extends 'accounts' | 'categories' | 'payment_modes' | 'payee
   return Object.values(useDB.getState().rows[table]).filter((row) => !row.deleted_at);
 }
 
+/** What a capture did: a new inbox row, an already-logged duplicate (with the row it matched), or nothing to read. */
+export type CaptureOutcome =
+  | { status: 'created'; txn: Transaction }
+  | { status: 'duplicate'; txn: Transaction }
+  | { status: 'unreadable' };
+
+/** Same quick text again within this window is a retry, not a second purchase. */
+export const TEXT_RETRY_WINDOW_MS = 2 * 60 * 1000;
+
 function recordLocalCapture(fields: {
   kind: 'expense' | 'income' | 'transfer';
   amount: number;
@@ -127,12 +158,14 @@ function recordLocalCapture(fields: {
   dedupeKey: string;
   meta: Record<string, unknown>;
   needsReview?: boolean;
-}): Transaction | null {
+  /** Finds the live row this capture repeats, or null. Content alone never counts. */
+  findRepeat: (existing: Transaction[]) => Transaction | null;
+}): CaptureOutcome {
   const state = useDB.getState();
   const userId = state.userId ?? state.profile?.id;
-  if (!userId) return null;
-  const existing = liveRows('transactions');
-  if (isDuplicate({ dedupe_key: fields.dedupeKey, amount: fields.amount, date: fields.date, kind: fields.kind, account_id: fields.accountId, payee: fields.payee }, existing, state.profile?.timezone ?? 'UTC')) return null;
+  if (!userId) return { status: 'unreadable' };
+  const repeat = fields.findRepeat(liveRows('transactions'));
+  if (repeat) return { status: 'duplicate', txn: repeat };
   const now = new Date().toISOString();
   const baseCurrency = (state.profile?.base_currency ?? 'INR') as Currency;
   const acct = fields.accountId ? state.rows.accounts[fields.accountId] : undefined;
@@ -179,7 +212,7 @@ function recordLocalCapture(fields: {
     updated_at: now,
   };
   put('transactions', txn);
-  return txn;
+  return { status: 'created', txn };
 }
 
 function incrementMatchedRules(ids: UUID[]): void {
@@ -190,7 +223,7 @@ function incrementMatchedRules(ids: UUID[]): void {
   }
 }
 
-export function captureQuickTextToInbox(rawText: string): Transaction | null {
+export function captureQuickText(rawText: string): CaptureOutcome {
   const state = useDB.getState();
   const defaultAccountId = state.profile?.settings.default_account_id ?? null;
   const parsed = parseQuickText(rawText, {
@@ -201,7 +234,7 @@ export function captureQuickTextToInbox(rawText: string): Transaction | null {
     modes: liveRows('payment_modes'),
     payees: liveRows('payees'),
   });
-  if (!parsed) return null;
+  if (!parsed) return { status: 'unreadable' };
   const memory = matchPayeeMemory(liveRows('payees'), parsed.payee);
   const target = applyRules(liveRows('rules'), {
     kind: parsed.kind,
@@ -218,7 +251,11 @@ export function captureQuickTextToInbox(rawText: string): Transaction | null {
     manual_category: false,
   });
   const result = target.target;
-  const txn = recordLocalCapture({
+  // "20 chai" twice in a day is two purchases. Only the same text inside the retry window is a
+  // repeat; the key carries a nonce so the server's unique index never merges real purchases.
+  const textHash = sha256Hex(rawText.trim());
+  const nowMs = Date.now();
+  const outcome = recordLocalCapture({
     kind: result.kind ?? parsed.kind,
     amount: result.amount,
     date: parsed.date,
@@ -231,12 +268,22 @@ export function captureQuickTextToInbox(rawText: string): Transaction | null {
     note: result.note ?? '',
     tags: result.tags ?? [],
     source: 'shortcut',
-    dedupeKey: dedupeKey({ accountId: result.account_id, amount: result.amount, direction: result.kind, date: parsed.date, payee: result.payee, note: result.note }),
-    meta: { via: 'shortcut' },
+    dedupeKey: `txt:${textHash.slice(0, 16)}:${nowMs.toString(36)}${randomHex(3)}`,
+    meta: { via: 'shortcut', text_hash: textHash },
     needsReview: result.needs_review,
+    findRepeat: (existing) =>
+      existing.find(
+        (t) => t.source === 'shortcut' && t.meta?.text_hash === textHash && nowMs - Date.parse(t.created_at ?? '') < TEXT_RETRY_WINDOW_MS,
+      ) ?? null,
   });
-  if (txn) incrementMatchedRules(target.matchedRuleIds);
-  return txn;
+  if (outcome.status === 'created') incrementMatchedRules(target.matchedRuleIds);
+  return outcome;
+}
+
+/** Created rows only; use `captureQuickText` when the caller must tell a duplicate from unreadable text. */
+export function captureQuickTextToInbox(rawText: string): Transaction | null {
+  const outcome = captureQuickText(rawText);
+  return outcome.status === 'created' ? outcome.txn : null;
 }
 
 function resolveAccountForSms(accounts: Account[], last4: string | null, institution: string | null, type: 'bank' | 'credit_card' | 'wallet' | null): Account | null {
@@ -264,9 +311,9 @@ function resolveSmsMode(modes: PaymentMode[], key: string | null): PaymentMode |
   return modes.find((mode) => !mode.archived && !mode.deleted_at && (candidates.includes(mode.key) || fold(mode.name) === key)) ?? null;
 }
 
-export function captureSmsToInbox(rawSms: string): Transaction | null {
+export function captureSms(rawSms: string): CaptureOutcome {
   const parsed = parseSms(rawSms);
-  if (!parsed) return null;
+  if (!parsed) return { status: 'unreadable' };
   const state = useDB.getState();
   const accounts = liveRows('accounts');
   const modes = liveRows('payment_modes');
@@ -291,24 +338,39 @@ export function captureSmsToInbox(rawSms: string): Transaction | null {
     manual_category: false,
   });
   const result = applied.target;
+  // A credit onto a credit card is not income: a refund nets its expense category, anything else is a
+  // card payment received (a transfer into the card; the owner picks the source account).
+  const cardCredit = parsed.direction === 'credit' && account?.type === 'credit_card';
+  const expenseCategory = result.category_id ? liveRows('categories').some((c) => c.id === result.category_id && c.kind === 'expense') : false;
+  const asCardPayment = cardCredit && !(/\b(refund|reversal|reversed)\b/i.test(rawSms) && expenseCategory);
   const hash = smsHash(rawSms);
-  const key = parsed.ref ? (parsed.accountHint.mode === 'upi' || parsed.vpa ? `upi:${parsed.ref}` : `ref:${parsed.ref}`) : `sms:${hash.slice(0, 32)}`;
-  const txn = recordLocalCapture({
-    kind: result.kind ?? kind,
+  // The reference carries the direction: the debit and credit sides of an own-account transfer share one RRN.
+  const ref = parsed.ref ? parsed.ref.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64) : '';
+  const key = ref ? `${parsed.accountHint.mode === 'upi' || parsed.vpa ? 'upi' : 'ref'}:${ref}:${parsed.direction === 'credit' ? 'cr' : 'dr'}` : `sms:${hash.slice(0, 32)}`;
+  const outcome = recordLocalCapture({
+    kind: asCardPayment ? 'transfer' : (result.kind ?? kind),
     amount: result.amount,
     date: todayISO(state.profile?.timezone),
-    accountId: result.account_id ?? null,
-    categoryId: result.category_id ?? null,
+    accountId: asCardPayment ? null : (result.account_id ?? null),
+    toAccountId: asCardPayment ? (account?.id ?? null) : null,
+    categoryId: asCardPayment ? null : (result.category_id ?? null),
     modeId: result.mode_id ?? null,
-    payee: result.payee ?? rawPayee,
-    payeeId: memory?.id ?? null,
-    note: result.note ?? '',
+    payee: asCardPayment ? 'Card payment' : (result.payee ?? rawPayee),
+    payeeId: asCardPayment ? null : (memory?.id ?? null),
+    note: asCardPayment ? 'Card payment received — pick the account it came from' : (result.note ?? ''),
     tags: result.tags ?? [],
     source: 'sms',
     dedupeKey: key,
     meta: { via: 'sms', sms_hash: hash, ...(parsed.ref ? { upi_ref: parsed.ref } : {}), ...(parsed.last4 ? { bank_last4: parsed.last4 } : {}), ...(parsed.vpa ? { vpa: parsed.vpa } : {}) },
     needsReview: result.needs_review,
+    // Same key or the same message hash: nothing else, so two real purchases of one amount both stay.
+    findRepeat: (existing) => existing.find((t) => t.dedupe_key === key || String(t.meta?.sms_hash ?? '') === hash) ?? null,
   });
-  if (txn) incrementMatchedRules(applied.matchedRuleIds);
-  return txn;
+  if (outcome.status === 'created') incrementMatchedRules(applied.matchedRuleIds);
+  return outcome;
+}
+
+export function captureSmsToInbox(rawSms: string): Transaction | null {
+  const outcome = captureSms(rawSms);
+  return outcome.status === 'created' ? outcome.txn : null;
 }

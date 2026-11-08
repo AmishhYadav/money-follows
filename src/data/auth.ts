@@ -4,6 +4,7 @@ import { create } from 'zustand';
 import type { Session } from '@supabase/supabase-js';
 import { API_URL } from '@/config';
 import { supabase } from './supabase';
+import { clearShortcutKey } from '@/features/capture/keys';
 import { clearLocal, startSync } from './sync';
 
 interface AuthState {
@@ -20,6 +21,8 @@ function apply(session: Session | null) {
   const prev = useAuth.getState();
   if (!session) {
     if (prev.userId) clearLocal(prev.userId);
+    // The Shortcuts key is a credential: the next person on this browser must not inherit it.
+    clearShortcutKey();
     useAuth.setState({ status: 'signedOut', userId: null, email: null });
     return;
   }

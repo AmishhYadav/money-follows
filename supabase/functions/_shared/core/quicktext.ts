@@ -164,6 +164,40 @@ function parseAmountToken(token: string): Minor | null {
   return Math.round(num * 100);
 }
 
+const monthOf = (w: string): number => (Object.prototype.hasOwnProperty.call(MONTHS, w) ? MONTHS[w] : 0);
+const stripPunct = (t: string): string => t.toLowerCase().replace(/[.,;]+$/, '');
+
+/**
+ * A spelled-out date starting at token `i`: "5 nov", "nov 5", each with an optional 4-digit year.
+ * These numbers are dates, never amounts. Returns null when the pair isn't a real calendar date.
+ */
+function namedDateAt(tokens: string[], i: number, defaultYear: number): { len: number; iso: ISODate } | null {
+  const a = stripPunct(tokens[i] ?? '');
+  const b = i + 1 < tokens.length ? stripPunct(tokens[i + 1]) : '';
+  let day: number;
+  let month: number;
+  if (/^\d{1,2}$/.test(a) && monthOf(b)) {
+    day = Number(a);
+    month = monthOf(b);
+  } else if (monthOf(a) && /^\d{1,2}$/.test(b)) {
+    month = monthOf(a);
+    day = Number(b);
+  } else {
+    return null;
+  }
+  if (day < 1 || day > 31) return null;
+  let len = 2;
+  let year = defaultYear;
+  const c = i + 2 < tokens.length ? stripPunct(tokens[i + 2]) : '';
+  if (/^(?:19|20)\d{2}$/.test(c)) {
+    year = Number(c);
+    len = 3;
+  }
+  const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  if (!isISODate(iso)) return null;
+  return { len, iso };
+}
+
 /**
  * Parses a natural-language shorthand transaction string into structured fields.
  * Returns `null` if no valid positive amount can be extracted.
@@ -194,7 +228,8 @@ export function parseQuickText(raw: string, ctx: QuickTextContext = {}): ParsedQ
 
   const consumed = new Array<boolean>(rawTokens.length).fill(false);
 
-  // 2. Find amount token
+  // 2. Find amount token. "5 nov" / "nov 5 2026" are dates, so their numbers are skipped here.
+  const defaultYear = Number(baseToday.slice(0, 4));
   let amount: Minor | null = null;
   for (let i = 0; i < rawTokens.length; i++) {
     const tok = rawTokens[i];
@@ -207,6 +242,11 @@ export function parseQuickText(raw: string, ctx: QuickTextContext = {}): ParsedQ
         consumed[i + 1] = true;
         break;
       }
+    }
+    const named = namedDateAt(rawTokens, i, defaultYear);
+    if (named) {
+      i += named.len - 1;
+      continue;
     }
     const candidate = parseAmountToken(tok);
     if (candidate !== null && !isISODate(tok)) {
@@ -262,21 +302,27 @@ export function parseQuickText(raw: string, ctx: QuickTextContext = {}): ParsedQ
         }
       }
     }
-    // "5 nov" two-token date
-    if (/^\d{1,2}$/.test(clean) && i + 1 < rawTokens.length && !consumed[i + 1]) {
-      const nextClean = rawTokens[i + 1].toLowerCase().replace(/[.,;]+$/, '');
-      const monthNum = MONTHS[nextClean];
-      const dayNum = Number(clean);
-      if (monthNum && dayNum >= 1 && dayNum <= 31) {
-        const y = Number(baseToday.slice(0, 4));
-        const iso = `${y}-${String(monthNum).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
-        if (isISODate(iso)) {
-          date = iso;
-          consumed[i] = true;
-          consumed[i + 1] = true;
-          break;
-        }
-      }
+    // "5 nov" / "nov 5" (optionally followed by a year)
+    const named = namedDateAt(rawTokens, i, defaultYear);
+    if (named && !rawTokens.slice(i, i + named.len).some((_, k) => consumed[i + k])) {
+      date = named.iso;
+      for (let k = 0; k < named.len; k++) consumed[i + k] = true;
+      break;
+    }
+  }
+
+  // "credit card" / "debit card" name a payment mode. Take them out before the kind loop, or the
+  // word "credit" would turn a card purchase into income.
+  let modeSlug: string | null = null;
+  let modeId: UUID | null = null;
+  for (let i = 0; i + 1 < rawTokens.length; i++) {
+    if (consumed[i] || consumed[i + 1]) continue;
+    const w = stripPunct(rawTokens[i]);
+    if ((w === 'credit' || w === 'debit') && stripPunct(rawTokens[i + 1]) === 'card') {
+      modeSlug = 'card';
+      consumed[i] = true;
+      consumed[i + 1] = true;
+      break;
     }
   }
 
@@ -311,22 +357,10 @@ export function parseQuickText(raw: string, ctx: QuickTextContext = {}): ParsedQ
     }
   }
 
-  // 5. Detect payment mode
-  let modeSlug: string | null = null;
-  let modeId: UUID | null = null;
-  for (let i = 0; i < rawTokens.length; i++) {
+  // 5. Detect payment mode (unless "credit card" / "debit card" already set it)
+  for (let i = 0; i < rawTokens.length && modeSlug === null; i++) {
     if (consumed[i]) continue;
-    const clean = rawTokens[i].toLowerCase().replace(/[.,;]+$/, '');
-    // Two-word "credit card" or "debit card"
-    if ((clean === 'credit' || clean === 'debit') && i + 1 < rawTokens.length && !consumed[i + 1]) {
-      const nextClean = rawTokens[i + 1].toLowerCase().replace(/[.,;]+$/, '');
-      if (nextClean === 'card') {
-        modeSlug = 'card';
-        consumed[i] = true;
-        consumed[i + 1] = true;
-        break;
-      }
-    }
+    const clean = stripPunct(rawTokens[i]);
     if (MODE_KEYWORDS[clean]) {
       modeSlug = MODE_KEYWORDS[clean];
       consumed[i] = true;

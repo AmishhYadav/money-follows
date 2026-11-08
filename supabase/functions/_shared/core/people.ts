@@ -9,16 +9,32 @@
 //     Payments between two other people (group settle-ups) don't touch the owner's balances.
 
 import type { Minor, Settlement, Share, Transaction } from './types.ts';
-import { roundMinor } from './money.ts';
+import { allocate } from './money.ts';
 import { myShareBase } from './ledger.ts';
 import { looseIncludes, payeeKey } from './text.ts';
 
 const live = <T extends { deleted_at: string | null }>(r: T) => !r.deleted_at;
 
-/** A share in the transaction's currency, converted at the transaction's own rate. */
-function shareBase(t: Transaction, amount: Minor): Minor {
-  if (t.amount === 0) return 0;
-  return t.amount === t.amount_base ? amount : roundMinor((amount * t.amount_base) / t.amount);
+type BaseShareRow = { person_id: string | null; amount: Minor };
+
+/**
+ * Each other person's part of an expense in the base currency. The converted total is divided with
+ * `allocate` over (everyone's shares + the owner's part), exactly as `groupNets` does, so the parts
+ * always add up to `amount_base` to the paisa and a person's balance agrees with the group's net.
+ * Rounding every share on its own would create or lose a paisa. Returns person id → base amount
+ * (a person with several rows gets their sum). The owner's part is the null-person row, else
+ * `my_share`, else whatever the others leave.
+ */
+function baseSharesByPerson(t: Pick<Transaction, 'amount' | 'amount_base' | 'my_share'>, rows: BaseShareRow[]): Map<string, Minor> {
+  const out = new Map<string, Minor>();
+  if (t.amount === 0) return out;
+  const others = rows.filter((r) => r.person_id);
+  const ownerRows = rows.filter((r) => !r.person_id);
+  const ownerPart = ownerRows.length ? ownerRows.reduce((a, r) => a + r.amount, 0) : (t.my_share ?? Math.max(0, t.amount - others.reduce((a, r) => a + r.amount, 0)));
+  const parts = [...others.map((r) => r.amount), ownerPart];
+  const base = t.amount === t.amount_base ? parts : allocate(t.amount_base, parts);
+  others.forEach((r, i) => out.set(r.person_id!, (out.get(r.person_id!) ?? 0) + base[i]));
+  return out;
 }
 
 export function personBalances(txns: Iterable<Transaction>, shares: Iterable<Share>, settlements: Iterable<Settlement>): Map<string, Minor> {
@@ -27,7 +43,7 @@ export function personBalances(txns: Iterable<Transaction>, shares: Iterable<Sha
 
   const byTxn = new Map<string, Share[]>();
   for (const s of shares) {
-    if (!live(s) || !s.person_id) continue;
+    if (!live(s)) continue;
     const list = byTxn.get(s.transaction_id);
     if (list) list.push(s);
     else byTxn.set(s.transaction_id, [s]);
@@ -38,7 +54,7 @@ export function personBalances(txns: Iterable<Transaction>, shares: Iterable<Sha
     if (t.paid_by_person_id) {
       add(t.paid_by_person_id, -myShareBase(t));
     } else {
-      for (const s of byTxn.get(t.id) ?? []) add(s.person_id!, shareBase(t, s.amount));
+      for (const [person, v] of baseSharesByPerson(t, byTxn.get(t.id) ?? [])) add(person, v);
     }
   }
 
@@ -104,8 +120,14 @@ type LedgerSettlement = Pick<Settlement, 'id' | 'kind' | 'from_person_id' | 'to_
  * it. The entries sum to what `personBalances` gives for the same person.
  */
 export function personLedger(personId: string, txns: Iterable<LedgerTxn>, shares: Iterable<LedgerShare>, settlements: Iterable<LedgerSettlement>): PersonEntry[] {
-  const theirShare = new Map<string, Minor>();
-  for (const s of shares) if (!s.deleted_at && s.person_id === personId) theirShare.set(s.transaction_id, (theirShare.get(s.transaction_id) ?? 0) + s.amount);
+  // Every live share of a transaction: a person's base part depends on the others' (see baseSharesByPerson).
+  const sharesByTxn = new Map<string, LedgerShare[]>();
+  for (const s of shares) {
+    if (s.deleted_at) continue;
+    const list = sharesByTxn.get(s.transaction_id);
+    if (list) list.push(s);
+    else sharesByTxn.set(s.transaction_id, [s]);
+  }
 
   const out: Array<Omit<PersonEntry, 'after'>> = [];
   for (const t of txns) {
@@ -116,9 +138,9 @@ export function personLedger(personId: string, txns: Iterable<LedgerTxn>, shares
       const mine = myShareBase(t as Transaction);
       if (mine > 0) out.push({ id: t.id, source: 'transaction', kind: 'i-owe', at: t.occurred_at, amount: -mine, label, group_id: t.group_id, due_on: null });
     } else {
-      const part = theirShare.get(t.id);
-      if (!part) continue;
-      const amount = shareBase(t as Transaction, part);
+      const rows = sharesByTxn.get(t.id);
+      if (!rows?.some((r) => r.person_id === personId)) continue;
+      const amount = baseSharesByPerson(t, rows).get(personId) ?? 0;
       if (amount > 0) out.push({ id: t.id, source: 'transaction', kind: 'they-owe', at: t.occurred_at, amount, label, group_id: t.group_id, due_on: null });
     }
   }

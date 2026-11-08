@@ -1,13 +1,17 @@
 import { useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router';
-import { Screen, Empty, Button, useRule, useTransactions } from '../capture/feature-ui';
+import { useParams } from 'react-router';
+import { Eye } from '@phosphor-icons/react';
 import { previewRuleBatch } from '@core/rules';
+import { useBack } from '@/lib/nav';
+import { Button } from '@/ui/Button';
+import { Screen } from '@/ui/Screen';
+import { Empty, useRule, useTransactions } from '../capture/feature-ui';
 import { RuleEditorForm } from './RuleSheet';
 import { ApplyPreview } from './ApplyPreview';
 
 export function RuleScreen() {
   const { id } = useParams<{ id: string }>();
-  const nav = useNavigate();
+  const goBack = useBack('/settings/rules');
   const isNew = !id || id === 'new';
   const existingRule = useRule(isNew ? undefined : id);
   const transactions = useTransactions();
@@ -21,12 +25,12 @@ export function RuleScreen() {
 
   if (!isNew && !existingRule) {
     return (
-      <Screen title="Rule not found" back>
+      <Screen title="Rule not found" back="Rules" backTo="/settings/rules" large={false}>
         <Empty
-          title="This rule does not exist"
+          title="This rule is gone"
           body="It may have been deleted."
           action={
-            <Button variant="secondary" size="sm" onClick={() => nav('/settings/rules')}>
+            <Button variant="tinted" onClick={goBack}>
               Back to rules
             </Button>
           }
@@ -37,36 +41,25 @@ export function RuleScreen() {
 
   return (
     <Screen
-      title={isNew ? 'New rule' : existingRule?.name ?? 'Edit rule'}
-      subtitle="Conditions and actions"
-      back
-      actions={
+      title={isNew ? 'New rule' : (existingRule?.name ?? 'Edit rule')}
+      back="Rules"
+      backTo="/settings/rules"
+      large={false}
+      trailing={
         existingRule ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={() => setPreviewOpen(true)}
-          >
-            Preview ({previewChanges.length})
-          </Button>
+          <button type="button" onClick={() => setPreviewOpen(true)} className="pressable flex h-11 items-center gap-1 rounded-full px-3 text-body font-medium text-tint">
+            <Eye size={17} aria-hidden />
+            Preview
+            {previewChanges.length > 0 ? <span className="num">({previewChanges.length})</span> : null}
+          </button>
         ) : undefined
       }
     >
-      <RuleEditorForm
-        initialRule={existingRule ?? null}
-        onCancel={() => nav('/settings/rules')}
-        onSaved={() => nav('/settings/rules')}
-        onDeleted={() => nav('/settings/rules')}
-      />
+      <RuleEditorForm key={existingRule?.id ?? 'new'} initialRule={existingRule ?? null} onSaved={goBack} onDeleted={goBack} />
 
-      {existingRule && (
-        <ApplyPreview
-          open={previewOpen}
-          onClose={() => setPreviewOpen(false)}
-          title={`Preview "${existingRule.name}"`}
-          changes={previewChanges}
-        />
-      )}
+      {existingRule ? (
+        <ApplyPreview open={previewOpen} onClose={() => setPreviewOpen(false)} title={`Preview "${existingRule.name}"`} changes={previewChanges} />
+      ) : null}
     </Screen>
   );
 }

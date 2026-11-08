@@ -9,6 +9,8 @@ import { smsHash, dedupeKey, isDuplicate } from '@core/dedupe';
 import { todayISO } from '@core/dates';
 import { parseQuickText } from '@core/quicktext';
 import type { Transaction } from '@core/types';
+import { remove } from '@/data/store';
+import { toast } from '@/ui/Toast';
 import { captureQuickTextToInbox, captureSmsToInbox } from './keys';
 
 const DISMISSED_HASH_KEY = 'mf:clipboard-dismissed';
@@ -96,10 +98,14 @@ export function ClipboardAssist() {
 
   const accept = () => {
     if (!candidate) return;
-    if (candidate.kind === 'sms') captureSmsToInbox(candidate.rawText);
-    else captureQuickTextToInbox(candidate.rawText);
+    const txn = candidate.kind === 'sms' ? captureSmsToInbox(candidate.rawText) : captureQuickTextToInbox(candidate.rawText);
     setCandidate(null);
+    if (!txn) {
+      setMessage('That one is already in your inbox.');
+      return;
+    }
     setMessage('Added to your review inbox.');
+    toast('Added to your review inbox', { action: { label: 'Undo', run: () => void remove('transactions', txn.id) } });
   };
 
   return (

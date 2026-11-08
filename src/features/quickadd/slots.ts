@@ -41,10 +41,11 @@ export interface QuickAddSlot<V> {
 export type SlotValues = Partial<Record<SlotKey, unknown>>;
 
 /** Filled in by the lead as providers land. Plain object on purpose: tests register fakes on it. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-export const quickAddSlots: Partial<Record<SlotKey, QuickAddSlot<any>>> = {
-  split: splitSlot,
-  lines: linesSlot,
-  repeat: repeatSlot,
-  goal: goalSlot,
+// Each provider knows its own value type; the host only passes values back to the slot that made them.
+const slot = <V,>(s: QuickAddSlot<V>) => s as unknown as QuickAddSlot<unknown>;
+export const quickAddSlots: Partial<Record<SlotKey, QuickAddSlot<unknown>>> = {
+  split: slot(splitSlot),
+  lines: slot(linesSlot),
+  repeat: slot(repeatSlot),
+  goal: slot(goalSlot),
 };

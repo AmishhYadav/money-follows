@@ -23,13 +23,30 @@ export interface ParsedSms {
 
 // Patterns that immediately disqualify an SMS from being a real completed transaction.
 const REJECT_PATTERNS: RegExp[] = [
-  /\b(?:otp|one[\s-]*time[\s-]*password|verification\s+code|auth\s+code|security\s+code)\b/i,
+  /\b(?:verification\s+code|auth\s+code|security\s+code)\b/i,
   /\b(?:pre[\s-]*approved|apply\s+now|avail\s+now|click\s+here|t&c\s+apply|offer\s+valid|win\s+(?:up\s+to|rs|inr)|get\s+(?:flat|up\s+to)\s+(?:rs|inr|₹)|eligible\s+for\s+(?:a\s+)?(?:loan|credit|limit)|upgrade\s+your\s+card|instant\s+loan|personal\s+loan\s+of|cashback\s+offer|discount\s+up\s+to)\b/i,
   /\b(?:total\s+(?:amt|amount)\s+due|min(?:imum)?\s+(?:amt|amount)\s+due|bill\s+is\s+due|payment\s+is\s+due|statement\s+(?:for|of|is\s+generated|generated)|due\s+date\s+is|pay\s+by\s+\d|avoid\s+late\s+fee)\b/i,
   /\b(?:will\s+be\s+(?:debited|deducted|processed)|scheduled\s+for\s+debit|upcoming\s+(?:emi|debit|mandate)|mandate\s+(?:for|of)\s+.*\b(?:registered|created|set\s+up|approved)|please\s+maintain\s+sufficient\s+balance)\b/i,
   /\b(?:transaction\s+(?:failed|declined)|was\s+declined|declined\s+due\s+to|could\s+not\s+be\s+processed|failed\s+due\s+to|unsuccessful|insufficient\s+(?:funds|balance)|incorrect\s+pin)\b/i,
   /\b(?:reward\s+points?\s+(?:earned|credited|expiring)|redeem\s+your\s+\d+\s+points)\b/i,
 ];
+
+// An OTP message *is* the code ("123456 is your OTP", "OTP is 123456", "use OTP 1234 to ..."); a
+// real debit alert that merely ends with "Do not share OTP" is a transaction. The code wording
+// only disqualifies a message that has no completed-transaction phrasing.
+const OTP_WORD = /\b(?:otp|one[\s-]*time[\s-]*password)\b/i;
+const OTP_CODE_FORM =
+  /\b(?:otp|one[\s-]*time[\s-]*password)\s*(?:is|:|-|=)?\s*\d{4,8}\b|\b\d{4,8}\s+is\s+(?:your|the|an?)\b[^.]{0,30}\b(?:otp|one[\s-]*time[\s-]*password)\b|\bis\s+(?:your|the)\s+(?:otp|one[\s-]*time[\s-]*password)\b|\b(?:use|enter)\s+(?:the\s+)?(?:otp|one[\s-]*time[\s-]*password)\b/i;
+const COMPLETED_TXN = /\b(?:debited|credited|deducted|withdrawn)\b/i;
+const ANY_TXN_VERB = /\b(?:debited|credited|deducted|withdrawn|spent|sent|paid|received|transferred|trf)\b/i;
+
+function isOtpMessage(text: string): boolean {
+  if (!OTP_WORD.test(text)) return false;
+  // "123456 is your OTP ... Rs 500 debited" is still an OTP prompt only when nothing completed.
+  if (OTP_CODE_FORM.test(text)) return !COMPLETED_TXN.test(text);
+  // A bare mention ("Do not share OTP with anyone") only matters when no transaction verb is present.
+  return !ANY_TXN_VERB.test(text);
+}
 
 const INSTITUTIONS: Array<{ pattern: RegExp; name: string; defaultType?: 'bank' | 'credit_card' | 'wallet' }> = [
   { pattern: /\bhdfc\s+bank\b|\bhdfc\b/i, name: 'HDFC' },
@@ -81,14 +98,17 @@ function extractTransactionAmount(text: string): Minor | null {
     )
     .replace(/\b(?:upi\s*ref|ref\s*(?:no)?|utr|rrn|txn\s*id)[:\s#-]*\d{6,}/gi, ' ');
 
-  // 1. Verb + amount without currency prefix (e.g., SBI "debited by 250.0", "credited by 1200.00")
-  const verbFirst =
-    /\b(?:debited|credited|spent|sent|paid|received|withdrawn|deducted|trf)\s+(?:by|with|for|of)?\s*(?:rs\.?|inr|₹)?\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)\b/i.exec(
-      withoutBalance,
-    );
-  if (verbFirst) {
-    const minor = parseAmountToken(verbFirst[1]);
-    if (minor) return minor;
+  // 1. Verb + amount, with or without a currency prefix (SBI "debited by 250.0"). A number that is
+  // really a date ("debited 07-11-26", "debited 07 Nov") is never an amount, and an amount that
+  // carries a currency prefix beats a bare number from another part of the message.
+  const verbRe =
+    /\b(?:debited|credited|spent|sent|paid|received|withdrawn|deducted|trf)\s+(?:by|with|for|of)?\s*((?:rs\.?|inr|₹)\s*)?([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?![-/.]\d)(?!\s*(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b)\b/gi;
+  let verbBare: Minor | null = null;
+  for (const m of withoutBalance.matchAll(verbRe)) {
+    const minor = parseAmountToken(m[2]);
+    if (!minor) continue;
+    if (m[1]) return minor;
+    if (verbBare === null) verbBare = minor;
   }
 
   // 2. Currency prefix + amount (e.g. "Rs. 240.00", "INR 1,250.50", "₹450")
@@ -105,7 +125,7 @@ function extractTransactionAmount(text: string): Minor | null {
     if (minor) return minor;
   }
 
-  return null;
+  return verbBare;
 }
 
 /**
@@ -124,7 +144,13 @@ function extractBalance(text: string): Minor | null {
  * Determines whether the SMS represents a debit or a credit for the user's own account/card.
  * Handles dual-verb messages like ICICI's "Acct XX123 debited for Rs 380.00; SWIGGY credited."
  */
-function detectDirection(text: string): 'debit' | 'credit' | null {
+function detectDirection(rawText: string): 'debit' | 'credit' | null {
+  // "…credited to beneficiary A/c", "credited to the payee/merchant", "credited to A/c of X" describe
+  // the *other* side of the payment, never the owner's account. Drop those clauses before deciding.
+  const text = rawText.replace(
+    /[,;.]?\s*(?:and\s+|is\s+)?(?:will\s+be\s+)?credited\s+to\s+(?:the\s+)?(?:beneficiary|payee|merchant|receiver|recipient|a\/c\s+of|acct?\s+of|account\s+of)\b[^.;\n]*/gi,
+    ' ',
+  );
   // Explicit ICICI / HDFC / SBI dual-clause patterns where user's account is debited first and beneficiary is credited:
   if (
     /\b(?:acct?|a\/c|account|card|wallet)\b[^.;\n]{0,40}\b(?:is\s+)?(?:debited|spent|deducted)\b/i.test(text)
@@ -135,6 +161,23 @@ function detectDirection(text: string): 'debit' | 'credit' | null {
     /\b(?:debited|deducted)\s+from\s+(?:your\s+)?(?:acct?|a\/c|account|card|wallet)/i.test(text)
   ) {
     return 'debit';
+  }
+  // Money arriving by transfer: "Rs 500 transferred to your A/c XX1234 from ROHAN", "sent to your
+  // a/c by Rahul", "transferred Rs 2,000 into your account". Checked before the outgoing forms below,
+  // which would otherwise read "transferred to" as money leaving.
+  if (
+    /\b(?:transferred|transfer|trf|sent|remitted|deposited)\b[^.;\n]{0,40}?\b(?:to|in|into)\s+(?:your|ur)\s+(?:[\w.]+\s+){0,3}?(?:acct?|a\/c|account|wallet|card)\b/i.test(text)
+  ) {
+    return 'credit';
+  }
+  // Money leaving the owner's account by transfer: "transferred from A/c XX1234 to X",
+  // "trf to X", "Rs 500 sent/transferred ...". "transferred from ROHAN" (incoming) is not matched.
+  if (
+    /\b(?:transferred|transfer|trf|sent|paid|remitted)\b[^.;\n]{0,60}\bfrom\s+(?:your\s+|my\s+)?(?:acct?|a\/c|account|card|wallet)\b/i.test(text) ||
+    /\b(?:transferred|trf)\s+(?:rs\.?|inr|₹|\d)/i.test(text) ||
+    /\b(?:transferred|trf|sent)\s+to\s+(?!(?:your|ur)\b)/i.test(text)
+  ) {
+    if (!/\b(?:received|credited)\b[^.;\n]{0,60}\b(?:your|my)\s+(?:acct?|a\/c|account|wallet)\b/i.test(text)) return 'debit';
   }
   if (
     /\b(?:acct?|a\/c|account|wallet)\b[^.;\n]{0,40}\b(?:is\s+)?credited\b/i.test(text) ||
@@ -168,18 +211,31 @@ function detectDirection(text: string): 'debit' | 'credit' | null {
   const hasCredit = /\b(?:credited|received|deposited)\b/i.test(text);
 
   if (hasDebit && !hasCredit) return 'debit';
-  if (hasCredit && !hasDebit) return 'credit';
+  // A credit word is only trusted when it is bound to the owner's own account/card/wallet.
+  // "credited" floating in a clause about someone else is not evidence the owner was paid.
+  if (hasCredit && !hasDebit) return ownerBound(text) ? 'credit' : null;
 
   // If both appear (e.g. "Rs 500 debited ... and credited to ..."), look at which appears first or with "from"
   if (hasDebit && hasCredit) {
     const debitIdx = text.search(/\b(?:debited|spent|sent|paid|withdrawn|deducted)\b/i);
     const creditIdx = text.search(/\b(?:credited|received|deposited)\b/i);
     if (debitIdx >= 0 && creditIdx >= 0) {
-      return debitIdx < creditIdx ? 'debit' : 'credit';
+      if (debitIdx < creditIdx) return 'debit';
+      return ownerBound(text) ? 'credit' : null;
     }
   }
 
   return null;
+}
+
+/** True when the text ties the money to the owner's own account, card or wallet. */
+function ownerBound(text: string): boolean {
+  return (
+    /\b(?:your|ur)\s+(?:\w+\s+)?(?:acct?|a\/c|account|wallet|card)\b/i.test(text) ||
+    /\b(?:acct?|a\/?c|account|wallet|card)\b[^.;\n]{0,30}?(?:[xX*#]+\s?|ending\s+(?:in\s+|with\s+)?|no\.?\s*)\d{3,4}\b/i.test(text) ||
+    /(?:^|[^A-Za-z0-9])[xX*]{2,}\d{3,4}\b/.test(text) ||
+    /\bcredited\s+(?:to|in|into)\s+(?:your\s+)?(?:acct?|a\/c|account|wallet)/i.test(text)
+  );
 }
 
 /**
@@ -435,6 +491,7 @@ export function parseSms(text: string): ParsedSms | null {
     const trimmed = text.trim();
     if (trimmed.length < 10 || trimmed.length > 2000) return null;
 
+    if (isOtpMessage(trimmed)) return null;
     for (const rejectRe of REJECT_PATTERNS) {
       if (rejectRe.test(trimmed)) return null;
     }

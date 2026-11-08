@@ -3,12 +3,12 @@
 
 import { useMemo, useState } from 'react';
 import { Plus, Trash, WarningCircle, X } from '@phosphor-icons/react';
-import { formatMoney, parseAmount } from '@core/money.ts';
+import { parseAmount } from '@core/money.ts';
 import { linesDiff, linesProblem, type LineDraft } from '@core/splits.ts';
 import type { Minor } from '@core/types.ts';
 import { useCategoryMap, useMoneyFormat } from '@/data/hooks';
 import { haptic } from '@/lib/haptics';
-import { Amount } from '@/ui/Amount';
+import { Amount, useMoneyText } from '@/ui/Amount';
 import { Button } from '@/ui/Button';
 import { CategoryIcon } from '@/ui/CategoryIcon';
 import { Collapse } from '@/ui/Motion';
@@ -90,7 +90,8 @@ export function LinesEditor({
   const drafts: LineDraft[] = lines.map((l, i) => ({ category_id: l.category_id, amount: amounts[i], note: l.note.trim() }));
   const problem = linesProblem(drafts, total);
   const diff = linesDiff(drafts, total);
-  const money = (n: Minor) => formatMoney(n, { currency, format: fmt.format });
+  const moneyText = useMoneyText();
+  const money = (n: Minor) => moneyText(n, { currency });
   const text = problem ? describeLinesProblem(problem, diff, money) : null;
   const patch = (id: string, change: Partial<LineState>) => setLines((cur) => cur.map((l) => (l.id === id ? { ...l, ...change } : l)));
 

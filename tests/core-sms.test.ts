@@ -668,3 +668,65 @@ describe('core/sms — Indian bank, card, and UPI SMS parser (60+ synthetic samp
     });
   }
 });
+
+describe('core/sms — review regressions', () => {
+  it('a transfer out with a "credited to beneficiary" tail is a debit, not a credit', () => {
+    const r = parseSms('Rs 500.00 transferred from A/c XX1234 to ROHAN SHARMA. Credited to beneficiary A/c');
+    expect(r?.direction).toBe('debit');
+    expect(r?.amount).toBe(50000);
+  });
+
+  it('a UPI "sent to … credited to beneficiary" alert is a debit', () => {
+    const r = parseSms('UPI: Rs 500 sent to rohan@okaxis from A/c XX1234, credited to beneficiary');
+    expect(r?.direction).toBe('debit');
+    expect(r?.vpa).toBe('rohan@okaxis');
+  });
+
+  it('a credit word with no tie to the owner account yields null instead of a guess', () => {
+    expect(parseSms('Rs 500 credited to the merchant')).toBeNull();
+    expect(parseSms('Rs 500 credited. Ref 431211112222 UPI')).toBeNull();
+  });
+
+  it('a genuine credit bound to the owner account is still a credit', () => {
+    expect(parseSms('Rs.320.00 credited to Kotak Bank AC X4321 on 05-11-26 towards refund from BOOKMYSHOW.')?.direction).toBe('credit');
+  });
+
+  it('a leading date after the verb is not the amount (prefers the currency-prefixed one)', () => {
+    expect(parseSms('A/c XX1234 debited 07-11-26 Rs 500.00')?.amount).toBe(50000);
+    expect(parseSms('A/c XX1234 debited 07/11/26 Rs 500.00')?.amount).toBe(50000);
+    expect(parseSms('A/c XX1234 debited 07 Nov Rs 500.00 to SWIGGY')?.amount).toBe(50000);
+  });
+
+  it('a bare SBI-style "debited by 250.0" amount still parses', () => {
+    expect(parseSms('SBI: A/c X5678 debited by 250.0 on 07Nov26 trf to NANDINI Refno 431276543210')?.amount).toBe(25000);
+  });
+
+  it('a real debit alert with a "Do not share OTP" footer is not rejected as an OTP', () => {
+    const r = parseSms('Rs.500 debited from A/c XX1234 at SWIGGY on 07-11-26. Do not share OTP, CVV or PIN with anyone.');
+    expect(r?.direction).toBe('debit');
+    expect(r?.amount).toBe(50000);
+  });
+
+  it('messages that ARE an OTP stay rejected, even when they quote an amount', () => {
+    expect(parseSms('Your OTP is 123456 for Rs 500 payment to Swiggy. Do not share OTP.')).toBeNull();
+    expect(parseSms('123456 is your OTP for Rs 500 paid to SWIGGY via HDFC Bank A/c XX1234.')).toBeNull();
+    expect(parseSms('Use OTP 4321 to approve Rs 900 spent on Axis Card XX1111.')).toBeNull();
+  });
+});
+
+describe('incoming transfers are credits (lead review)', () => {
+  const credits: Array<[string, number]> = [
+    ['Rs 500 transferred to your A/c XX1234 from ROHAN SHARMA. Ref 123456789012', 50000],
+    ['INR 2,000.00 transferred to your account XX4321 by NEFT from ACME PVT LTD', 200000],
+    ['Rs.1500 sent to your a/c XX9876 by Rahul via UPI. UPI Ref 412345678901', 150000],
+  ];
+  for (const [text, amount] of credits) {
+    it(text.slice(0, 48), () => {
+      expect(parseSms(text)).toMatchObject({ direction: 'credit', amount });
+    });
+  }
+  it('money sent to someone else is still a debit', () => {
+    expect(parseSms('Sent Rs.120.00 From HDFC Bank A/C *1234 To ZOMATO On 07/11/26 Ref 431234567891')).toMatchObject({ direction: 'debit', amount: 12000 });
+    expect(parseSms('Rs 500.00 transferred from A/c XX1234 to ROHAN SHARMA. Credited to beneficiary A/c')).toMatchObject({ direction: 'debit', amount: 50000 });
+  });
+});

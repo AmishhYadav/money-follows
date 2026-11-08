@@ -66,9 +66,16 @@ export function fromMajor(major: number, currency: Currency = 'INR'): Minor {
   return roundMinor(major * minorFactor(currency));
 }
 
-/** Convert with a rate (from-currency × rate = to-currency), handling different minor digits. */
+/**
+ * Convert with a rate (from-currency × rate = to-currency), handling different minor digits.
+ * Throws a RangeError on a missing, NaN, zero or negative rate between different currencies: a bad
+ * rate must stop the write, never quietly book ₹0.
+ */
 export function convert(minor: Minor, rate: number, from: Currency, to: Currency): Minor {
   if (from === to) return minor;
+  if (typeof rate !== 'number' || !Number.isFinite(rate) || rate <= 0) {
+    throw new RangeError(`No usable exchange rate from ${from} to ${to} (got ${String(rate)}).`);
+  }
   return roundMinor((minor / minorFactor(from)) * rate * minorFactor(to));
 }
 

@@ -174,8 +174,8 @@ describe('saveDraft', () => {
     expect(txn.to_amount).toBe(85000);
     expect(txn.note).toBe('Updated wire transfer');
 
-    // If amount changes, to_amount is recomputed
-    const { txn: txnRecomputed } = saveDraft({ ...prefilled, amount: 2000 }, { ...opts, editId: existingTxn.id });
+    // If amount changes, the sheet drops the stale arriving amount and to_amount is recomputed
+    const { txn: txnRecomputed } = saveDraft({ ...prefilled, amount: 2000, to_amount: null }, { ...opts, editId: existingTxn.id });
     expect(txnRecomputed.to_amount).toBe(168200);
 
     // If amount changes AND user explicitly provides a custom to_amount, the custom to_amount is preserved

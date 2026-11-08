@@ -2,7 +2,8 @@
 // Walnut/axio, Spendee, Splitwise, and generic Indian bank statements.
 
 import type { ISODate, Minor, TransactionKind } from './types.ts';
-import { isISODate } from './dates.ts';
+import { isISODate, localDateOf } from './dates.ts';
+import { minorDigits } from './money.ts';
 import { cleanPayee, fold } from './text.ts';
 import { dedupeKey } from './dedupe.ts';
 
@@ -182,7 +183,9 @@ export function parseCsvTable(input: string): string[][] {
       }
     }
 
-    if (ch === '"' && field.length === 0) {
+    // An opening quote may follow spaces (`a, "b,c"`); the spaces before it are not data.
+    if (ch === '"' && field.trim().length === 0) {
+      field = '';
       inQuotes = true;
       i++;
       continue;
@@ -224,12 +227,30 @@ export function parseCsvTable(input: string): string[][] {
   return rows;
 }
 
+const NUMERIC_CELL = /^[-+]?\d[\d,]*(?:\.\d+)?$/;
+const FORMULA_START = /^[=+\-@\t\r]/;
+
+/**
+ * Spreadsheet apps run a text cell that starts with `=`, `+`, `-`, `@`, tab or CR as a formula
+ * (CSV/formula injection). Text like that gets a leading `'`; numbers (`-240.00`) are left alone.
+ * `parseCsv` strips the apostrophe again, so our own export round-trips.
+ */
+export function neutralizeFormula(str: string): string {
+  if (!FORMULA_START.test(str) || NUMERIC_CELL.test(str)) return str;
+  return `'${str}`;
+}
+
+/** Inverse of `neutralizeFormula`: only an apostrophe sitting in front of a formula start is removed. */
+export function restoreFormula(str: string): string {
+  return str.length > 1 && str[0] === "'" && FORMULA_START.test(str[1]) ? str.slice(1) : str;
+}
+
 /**
  * Serializes a single CSV cell according to RFC-4180.
  */
 export function escapeCsvCell(value: unknown): string {
   if (value === null || value === undefined) return '';
-  const str = String(value);
+  const str = typeof value === 'string' ? neutralizeFormula(value) : String(value);
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -337,6 +358,7 @@ export function resolveColumnMapping(
       'Transaction Type',
       'Cr/Dr',
       'Direction',
+      'Kind',
     ]),
     payee: findHeaderMatch(headers, [
       'Place',
@@ -418,12 +440,25 @@ const MONTH_INDEX: Record<string, number> = {
 /**
  * Parses a date string from Indian bank / expense app CSVs into `YYYY-MM-DD`.
  */
-export function parseCsvDate(raw: string): ISODate | null {
+export function parseCsvDate(raw: string, timeZone?: string): ISODate | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
 
-  // 1. ISO date prefix `YYYY-MM-DD` (handles ISO timestamps too)
+  // 0. ISO instant with `Z` or an offset: the calendar day depends on the owner's timezone
+  // (2026-11-07T20:00:00Z is already 8 November in Asia/Kolkata).
+  if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?\s*(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
+    const ms = Date.parse(trimmed.replace(' ', 'T').replace(/\s+/g, ''));
+    if (Number.isFinite(ms)) {
+      try {
+        return localDateOf(new Date(ms).toISOString(), timeZone || 'UTC');
+      } catch {
+        // unknown timezone name: fall through to the date prefix below
+      }
+    }
+  }
+
+  // 1. ISO date prefix `YYYY-MM-DD` (handles naive ISO timestamps too)
   const isoPrefix = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
   if (isoPrefix) {
     const candidate = `${isoPrefix[1]}-${isoPrefix[2]}-${isoPrefix[3]}`;
@@ -537,6 +572,7 @@ function resolveKind(
   sign: -1 | 1,
   dirHint: 'debit' | 'credit' | null,
   preset: CsvPresetId,
+  signedColumn = false,
 ): TransactionKind {
   const d = (dirRaw ?? '').trim().toLowerCase();
   if (d === 'transfer' || d === 'transfer-out' || d === 'transfer-in') {
@@ -548,6 +584,7 @@ function resolveKind(
     d === 'credit' ||
     d === 'inflow' ||
     d === 'deposit' ||
+    d === 'refund' ||
     dirHint === 'credit'
   ) {
     return 'income';
@@ -562,8 +599,11 @@ function resolveKind(
   ) {
     return 'expense';
   }
-  // In Spendee, negative amounts are expenses and positive amounts are income
-  if (preset === 'spendee') {
+  // A balance correction has no direction of its own: its sign says which way it moved.
+  if (d === 'adjustment') return sign < 0 ? 'expense' : 'income';
+  // In Spendee, negative amounts are expenses and positive amounts are income. A bank file with
+  // one signed Amount column and no direction column reads the same way.
+  if (preset === 'spendee' || signedColumn) {
     return sign < 0 ? 'expense' : 'income';
   }
   return 'expense';
@@ -663,6 +703,8 @@ export function parseCsv(
         preset?: CsvPresetId;
         mapping?: Partial<CsvColumnMapping>;
         defaultCurrency?: string;
+        /** Owner's IANA timezone, used to read ISO timestamps that carry `Z` or an offset. */
+        timeZone?: string;
       },
 ): CsvParseResult {
   const table = parseCsvTable(rawText);
@@ -696,6 +738,7 @@ export function parseCsv(
   const detectedPreset = opts.preset ?? detectCsvPreset(headers);
   const mapping = resolveColumnMapping(headers, detectedPreset, opts.mapping);
   const defaultCurrency = opts.defaultCurrency ?? 'INR';
+  const timeZone = opts.timeZone;
 
   const headerIndex = new Map<string, number>();
   headers.forEach((h, idx) => {
@@ -706,8 +749,29 @@ export function parseCsv(
     if (!colName) return '';
     const idx = headerIndex.get(colName);
     if (idx === undefined || idx < 0 || idx >= row.length) return '';
-    return row[idx]?.trim() ?? '';
+    return restoreFormula(row[idx]?.trim() ?? '');
   };
+
+  // A single signed Amount column (some negatives, no debit/credit pair, no direction column)
+  // means negative = expense, positive = income. All-positive files keep reading as expenses.
+  const hasDirectionColumn = Boolean(mapping.direction);
+  const hasSplitColumns = Boolean(mapping.debit || mapping.credit);
+  const amountIdx = mapping.amount ? headerIndex.get(mapping.amount) : undefined;
+  let signedColumn = false;
+  if (
+    (detectedPreset === 'bank_generic' || detectedPreset === 'custom') &&
+    !hasSplitColumns &&
+    !hasDirectionColumn &&
+    amountIdx !== undefined
+  ) {
+    for (let r = headerRowIdx + 1; r < table.length; r++) {
+      const p = parseCsvAmount(table[r][amountIdx] ?? '');
+      if (p && p.sign < 0 && p.dirHint === null) {
+        signedColumn = true;
+        break;
+      }
+    }
+  }
 
   const rows: ParsedCsvRow[] = [];
   const skipped: { rowIndex: number; reason: string; raw: Record<string, string> }[] = [];
@@ -720,11 +784,11 @@ export function parseCsv(
         : table[rIdx];
     const rawObj: Record<string, string> = {};
     headers.forEach((h, i) => {
-      rawObj[h] = cells[i] ?? '';
+      rawObj[h] = restoreFormula(cells[i] ?? '');
     });
 
     const dateStr = getCell(cells, mapping.date);
-    const date = parseCsvDate(dateStr);
+    const date = parseCsvDate(dateStr, timeZone);
     if (!date) {
       skipped.push({ rowIndex: rIdx, reason: 'Invalid or missing date', raw: rawObj });
       continue;
@@ -752,7 +816,7 @@ export function parseCsv(
       const parsedAmt = parseCsvAmount(amountStr);
       if (parsedAmt && parsedAmt.amount > 0) {
         amount = parsedAmt.amount;
-        kind = resolveKind(dirStr, parsedAmt.sign, parsedAmt.dirHint, detectedPreset);
+        kind = resolveKind(dirStr, parsedAmt.sign, parsedAmt.dirHint, detectedPreset, signedColumn);
       }
     }
 
@@ -780,6 +844,15 @@ export function parseCsv(
     const modeName = getCell(cells, mapping.mode) || null;
     const ref = getCell(cells, mapping.ref) || null;
     const currency = (getCell(cells, mapping.currency) || defaultCurrency).toUpperCase();
+    // Amounts are parsed as hundredths; currencies with another number of decimals (JPY 0, KWD 3) rescale.
+    const digits = minorDigits(currency);
+    if (digits !== 2) {
+      amount = digits === 0 ? Math.round(amount / 100) : Math.round(amount * 10 ** (digits - 2));
+      if (amount <= 0) {
+        skipped.push({ rowIndex: rIdx, reason: 'Zero or non-numeric amount', raw: rawObj });
+        continue;
+      }
+    }
 
     const rawTags = getCell(cells, mapping.tags);
     const tags = rawTags

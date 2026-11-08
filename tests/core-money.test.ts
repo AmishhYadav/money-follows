@@ -141,3 +141,16 @@ describe('payee keys', () => {
     expect(payeeKey('Café Coffee Day')).toBe('cafe coffee day');
   });
 });
+
+describe('convert with a bad rate', () => {
+  it('throws instead of silently booking zero', () => {
+    for (const bad of [NaN, Infinity, 0, -83, undefined as unknown as number]) {
+      expect(() => convert(1000, bad, 'USD', 'INR'), String(bad)).toThrow(RangeError);
+    }
+  });
+
+  it('same currency needs no rate, and a good rate still converts', () => {
+    expect(convert(1000, NaN, 'INR', 'INR')).toBe(1000);
+    expect(convert(1000, 84.1, 'USD', 'INR')).toBe(84100);
+  });
+});

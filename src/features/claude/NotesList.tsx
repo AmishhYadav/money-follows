@@ -84,11 +84,23 @@ const mdComponents: Components = {
   li: ({ children }) => <li className="pl-0.5">{children}</li>,
   strong: ({ children }) => <strong className="font-semibold text-ink">{children}</strong>,
   blockquote: ({ children }) => (
-    <blockquote className="my-3 rounded-r-[12px] border-l-[3px] border-ink-3 bg-surface-2 px-3.5 py-2.5 text-subhead text-ink-2">
+    <blockquote className="my-3 rounded-md bg-surface-2 px-3.5 py-2.5 text-subhead text-ink-2">
       {children}
     </blockquote>
   ),
   hr: () => <hr className="my-5 border-hairline" />,
+  // The note is written by Claude, so it is untrusted: a remote image would fetch a URL the moment
+  // the note opens (a way to leak data in the query string). Show the alt text and nothing else.
+  img: ({ alt }) => (alt ? <span className="text-ink-3">{alt}</span> : null),
+  // Only https links open, always in a new tab without the opener. Anything else is plain text.
+  a: ({ href, children }) =>
+    typeof href === 'string' && /^https:\/\//i.test(href) ? (
+      <a href={href} target="_blank" rel="noopener noreferrer" className="text-tint underline underline-offset-2">
+        {children}
+      </a>
+    ) : (
+      <span>{children}</span>
+    ),
   code: ({ className, children }) => {
     const isBlock = Boolean(className?.includes('language-'));
     if (isBlock) {

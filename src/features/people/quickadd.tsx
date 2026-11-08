@@ -8,7 +8,6 @@
 
 import { useState } from 'react';
 import { CaretRight, Rows, UsersThree, X } from '@phosphor-icons/react';
-import { formatMoney } from '@core/money.ts';
 import {
   ME,
   draftFromSaved,
@@ -26,6 +25,8 @@ import type { Minor, Share, Transaction, TransactionLine } from '@core/types.ts'
 import { useCategoryMap } from '@/data/hooks';
 import { rowBase, useDB } from '@/data/store';
 import { haptic } from '@/lib/haptics';
+import { usePrefs } from '@/lib/prefs';
+import { privateMoneyText } from '@/features/settings/privacy';
 import { useMoneyText } from '@/ui/Amount';
 import type { Draft } from '../quickadd/data';
 import type { Entries, QuickAddSlot } from '../quickadd/slots';
@@ -71,8 +72,8 @@ function SplitField({ draft, amount, value, onChange }: FieldProps<SplitDraft>) 
     : !amount
       ? 'Enter the amount to see the shares'
       : payer
-        ? `${payer} paid · you owe ${money(mine)}`
-        : `You paid · your share ${money(mine)}`;
+        ? `${payer} paid · you owe ${money(mine, { currency: draft.currency })}`
+        : `You paid · your share ${money(mine, { currency: draft.currency })}`;
 
   // The field moves between "More" and the form when it gains or loses a split. Wait for the sheet
   // to finish leaving before it does, or the sheet would vanish mid-animation.
@@ -132,7 +133,8 @@ function SplitField({ draft, amount, value, onChange }: FieldProps<SplitDraft>) 
 
 function splitMoney(currency: string): (n: number) => string {
   const format = useDB.getState().profile?.number_format ?? 'indian';
-  return (n) => formatMoney(n, { currency, format });
+  const hidden = usePrefs.getState().hideAmounts;
+  return (n) => privateMoneyText(n, currency, format, hidden);
 }
 
 export const splitSlot: QuickAddSlot<SplitDraft> = {
@@ -212,7 +214,7 @@ function LinesField({ draft, amount, value, onChange }: FieldProps<LineDraft[]>)
   const filled = lines.length > 0;
   const summary = lines
     .slice(0, 3)
-    .map((l) => `${(l.category_id && cats.get(l.category_id)?.name) || 'Other'} ${money(l.amount)}`)
+    .map((l) => `${(l.category_id && cats.get(l.category_id)?.name) || 'Other'} ${money(l.amount, { currency: draft.currency })}`)
     .join(' · ');
 
   return (
@@ -257,7 +259,9 @@ function LinesField({ draft, amount, value, onChange }: FieldProps<LineDraft[]>)
 export const linesSlot: QuickAddSlot<LineDraft[]> = {
   Field: LinesField,
 
-  patchTxn: (lines, txn) => (!txn.category_id && lines[0]?.category_id ? { category_id: lines[0].category_id } : {}),
+  // Lines only exist on expenses and income; a leftover value must not put a category on a transfer.
+  patchTxn: (lines, txn) =>
+    (txn.kind === 'expense' || txn.kind === 'income') && !txn.category_id && lines[0]?.category_id ? { category_id: lines[0].category_id } : {},
 
   validate(value, draft) {
     if (draft.kind !== 'expense' || value.length === 0) return null;

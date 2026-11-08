@@ -49,8 +49,10 @@ export interface Schedule {
   rows: ScheduleRow[];
   totalInterest: Minor;
   totalPaid: Minor;
-  /** Date of the last instalment (null without a start date). */
+  /** Date of the last instalment (null without a start date, and null when the loan never pays off). */
   payoff: LocalDate | null;
+  /** True when the instalment doesn't cover the interest, so the balance never reaches zero. */
+  neverPaysOff: boolean;
 }
 
 export interface ScheduleInput {
@@ -124,7 +126,11 @@ export function emiSchedule(input: ScheduleInput): Schedule {
     totalInterest += row.interest;
     totalPaid += row.payment + row.prepayment;
   }
-  return { emi, rows, totalInterest, totalPaid, payoff: rows.length ? rows[rows.length - 1].date : null };
+  // A fixed EMI that doesn't cover the monthly interest stops the table at row 1 with the balance
+  // untouched: that row's date is not a payoff date.
+  const last = rows[rows.length - 1];
+  const neverPaysOff = last !== undefined && last.closing > 0;
+  return { emi, rows, totalInterest, totalPaid, payoff: last && !neverPaysOff ? last.date : null, neverPaysOff };
 }
 
 export interface PrepayResult {

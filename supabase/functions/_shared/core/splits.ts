@@ -81,7 +81,8 @@ export function splitAmount(input: SplitInput): SplitResult {
   const zeros = people.map(() => 0);
   if (people.length === 0) return { shares: [], diff: total, problem: 'no-people' };
   if (new Set(people).size !== people.length) return { shares: zeros, diff: total, problem: 'duplicate' };
-  if (!(total > 0)) return { shares: zeros, diff: 0, problem: 'no-total' };
+  // NaN, Infinity and anything not a positive finite amount can't be split: flag it, never return silent zeros.
+  if (!Number.isFinite(total) || !(total > 0)) return { shares: zeros, diff: 0, problem: 'no-total' };
 
   switch (method) {
     case 'equal':

@@ -76,14 +76,32 @@ export function computeRulePreview(rulesToRun?: Rule[]): RuleBatchChange[] {
   return previewRuleBatch(rules, transactions);
 }
 
-export function commitRuleBatch(changes: RuleBatchChange[]): number {
-  if (!changes.length) return 0;
+export interface RuleBatchResult {
+  count: number;
+  /** Puts back every changed transaction's previous values and the rule counters, in one `putAll`. */
+  undo: () => void;
+}
+
+export function commitRuleBatch(changes: RuleBatchChange[]): RuleBatchResult {
+  if (!changes.length) return { count: 0, undo: () => undefined };
   const state = useDB.getState();
   const ruleCounts = new Map<UUID, number>();
   for (const change of changes) for (const id of change.matchedRuleIds) ruleCounts.set(id, (ruleCounts.get(id) ?? 0) + 1);
+
+  // Snapshot the stored rows (not the preview copies) so undo restores what was really there.
+  const previousTxns = new Map<UUID, Transaction>();
+  const changedKeys = new Map<UUID, string[]>();
+  for (const change of changes) {
+    const stored = state.rows.transactions[change.transaction.id];
+    if (!stored) continue;
+    previousTxns.set(stored.id, stored);
+    changedKeys.set(stored.id, Object.keys(change.after));
+  }
+
   const entries: Array<['transactions', Transaction] | ['rules', Rule]> = [];
   const now = new Date().toISOString();
   for (const change of changes) {
+    if (!previousTxns.has(change.transaction.id)) continue;
     entries.push(['transactions', { ...change.transaction, ...change.after, updated_at: now }]);
   }
   for (const [id, delta] of ruleCounts) {
@@ -91,19 +109,45 @@ export function commitRuleBatch(changes: RuleBatchChange[]): number {
     if (rule) entries.push(['rules', { ...rule, applied_count: rule.applied_count + delta, updated_at: now }]);
   }
   putAll(entries as Parameters<typeof putAll>[0]);
-  return changes.length;
+
+  const undo = () => {
+    const current = useDB.getState();
+    const back: Array<['transactions', Transaction] | ['rules', Rule]> = [];
+    for (const [id, previous] of previousTxns) {
+      const row = current.rows.transactions[id];
+      if (!row) continue; // purged since: nothing to put back
+      // Only the fields the batch changed go back, so a later edit to anything else survives.
+      const restored: Record<string, unknown> = { ...row };
+      for (const key of changedKeys.get(id) ?? []) restored[key] = (previous as unknown as Record<string, unknown>)[key];
+      back.push(['transactions', restored as unknown as Transaction]);
+    }
+    for (const [id, delta] of ruleCounts) {
+      const rule = current.rows.rules[id];
+      if (rule) back.push(['rules', { ...rule, applied_count: Math.max(0, rule.applied_count - delta) }]);
+    }
+    putAll(back as Parameters<typeof putAll>[0]);
+  };
+  return { count: previousTxns.size, undo };
 }
 
 export function describeCondition(
   condition: RuleCondition,
-  lookup: { accounts?: Account[]; categories?: Category[]; modes?: PaymentMode[]; currency?: string } = {},
+  lookup: {
+    accounts?: Account[];
+    categories?: Category[];
+    modes?: PaymentMode[];
+    currency?: string;
+    /** Screens pass `useMoneyText()` here so Hide amounts masks the figures. */
+    money?: (minor: number) => string;
+  } = {},
 ): string {
   const currency = lookup.currency ?? 'INR';
+  const money = lookup.money ?? ((minor: number) => formatMoney(minor, { currency }));
   if (condition.field === 'amount') {
     if (condition.op === 'between' && Array.isArray(condition.value)) {
-      return `amount between ${formatMoney(Number(condition.value[0]) || 0, { currency })} and ${formatMoney(Number(condition.value[1]) || 0, { currency })}`;
+      return `amount between ${money(Number(condition.value[0]) || 0)} and ${money(Number(condition.value[1]) || 0)}`;
     }
-    const amount = formatMoney(Number(condition.value) || 0, { currency });
+    const amount = money(Number(condition.value) || 0);
     const op = condition.op === 'gt' ? '>' : condition.op === 'lt' ? '<' : '=';
     return `amount ${op} ${amount}`;
   }

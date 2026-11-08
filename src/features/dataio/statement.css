@@ -1,9 +1,10 @@
-/* Print stylesheet for the monthly ledger statement on ExportScreen */
+/* The monthly statement on ExportScreen: a paper-like card on screen, a clean A4 page in print. */
 
 .mf-print-statement {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-lg);
-  background: var(--bg-elevated);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: 0 0 0 0.5px var(--color-edge);
+  color: var(--color-ink);
   padding: 20px;
 }
 
@@ -11,43 +12,74 @@
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  border-bottom: 1px solid var(--border-subtle);
+  gap: 12px;
+  border-bottom: 0.5px solid var(--color-hairline);
   padding-bottom: 14px;
   margin-bottom: 16px;
 }
 
 .mf-statement-summary {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr));
   gap: 12px;
-  margin-bottom: 16px;
+  margin: 0 0 16px;
+}
+.mf-statement-summary dd {
+  margin: 0;
+}
+
+/* On a phone the table keeps date, payee and amount; category and account return from 640px and in print. */
+.mf-col-extra {
+  display: none;
+}
+@media (min-width: 640px) {
+  .mf-col-extra {
+    display: table-cell;
+  }
 }
 
 .mf-statement-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: var(--text-xs);
+  font-size: 0.8125rem;
 }
 
 .mf-statement-table th,
 .mf-statement-table td {
   padding: 8px 6px;
   text-align: left;
-  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+  border-bottom: 0.5px solid var(--color-hairline);
 }
 
 .mf-statement-table th {
   font-weight: 600;
-  color: var(--ink-secondary);
+  color: var(--color-ink-2);
 }
 
 .mf-statement-table td.num,
 .mf-statement-table th.num {
   text-align: right;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
+/* Only the first rows show on screen; the printout carries every entry. */
+.mf-extra-row {
+  display: none;
+}
+
+@page {
+  size: A4;
+  margin: 16mm;
+}
+
 @media print {
+  html,
+  body {
+    background: #ffffff !important;
+  }
+
   body * {
     visibility: hidden;
   }
@@ -57,16 +89,35 @@
     visibility: visible;
   }
 
+  /* Paper is always light: resolve every colour token in its light scheme. */
   .mf-print-statement {
+    color-scheme: light;
     position: absolute;
     left: 0;
     top: 0;
     width: 100%;
-    border: none;
-    background: #ffffff !important;
-    color: #111111 !important;
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: #ffffff;
+    color: #111111;
     padding: 0;
-    box-shadow: none !important;
+  }
+
+  .mf-col-extra {
+    display: table-cell;
+  }
+
+  .mf-statement-table thead {
+    display: table-header-group;
+  }
+
+  .mf-statement-table tr {
+    break-inside: avoid;
+  }
+
+  .mf-extra-row {
+    display: table-row;
   }
 
   .mf-no-print {

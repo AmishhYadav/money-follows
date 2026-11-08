@@ -1,6 +1,6 @@
 // Import preview, CSV export, and versioned JSON backup/restore for the local-first store.
 
-import { useDB, putMany, patch, patchProfile, TABLES, READ_ONLY, type TableName, type TableRow } from '@/data/store';
+import { useDB, putAll, patch, patchProfile, remove, TABLES, READ_ONLY, type TableName, type TableRow } from '@/data/store';
 import { parseCsv, serializeCsv, type CsvColumnMapping, type CsvParseResult, type CsvPresetId, type ParsedCsvRow } from '@core/csv';
 import { applyRules, matchPayeeMemory } from '@core/rules';
 import { isDuplicate } from '@core/dedupe';
@@ -53,6 +53,7 @@ export function prepareCsvImportPreview(
     preset: opts.preset,
     mapping: opts.mapping,
     defaultCurrency: defaultAcct?.currency ?? profile?.base_currency ?? 'INR',
+    timeZone: profile?.timezone,
   });
 
   const fallbackAccountId = opts.defaultAccountId ?? profile?.settings.default_account_id ?? accounts[0]?.id ?? null;
@@ -60,6 +61,18 @@ export function prepareCsvImportPreview(
   let duplicateCount = 0;
   let ruleMatchCount = 0;
   const timezone = profile?.timezone ?? 'UTC';
+
+  // isDuplicate scans every candidate it is given, so hand it only the rows that could match:
+  // the same dedupe_key, or the same local date and amount. (300 rows x 10k transactions was ~700 ms.)
+  const byKey = new Set<string>();
+  const byDateAmount = new Map<string, Transaction[]>();
+  for (const txn of existingTxns) {
+    if (txn.dedupe_key) byKey.add(txn.dedupe_key);
+    const bucket = `${localDateOf(txn.occurred_at, timezone)}|${txn.amount}`;
+    const list = byDateAmount.get(bucket);
+    if (list) list.push(txn);
+    else byDateAmount.set(bucket, [txn]);
+  }
 
   const items = parseResult.rows.map((row): ImportPreviewItem => {
     let accountId = fallbackAccountId;
@@ -117,7 +130,8 @@ export function prepareCsvImportPreview(
       payee: applied.target.payee,
       note: applied.target.note,
     };
-    const duplicate = isDuplicate(candidate, existingTxns, timezone);
+    const duplicate =
+      byKey.has(row.dedupeKey) || isDuplicate(candidate, byDateAmount.get(`${row.date}|${row.amount}`) ?? [], timezone);
     if (duplicate) duplicateCount++;
     else newCount++;
 
@@ -153,9 +167,15 @@ function minorDecimal(value: number, currency: string): string {
 }
 
 /** Commits only the selected rows; the wizard calls this after the user confirms the preview. */
-export function commitCsvImport(items: ImportPreviewItem[], preset: CsvPresetId = 'bank_generic'): Transaction[] {
+export interface CsvImportResult {
+  created: Transaction[];
+  /** Soft-deletes exactly the rows this import created and takes back the rule counts it added. */
+  undo: () => void;
+}
+
+export function commitCsvImport(items: ImportPreviewItem[], preset: CsvPresetId = 'bank_generic'): CsvImportResult {
   const chosen = items.filter((item) => item.selected);
-  if (!chosen.length) return [];
+  if (!chosen.length) return { created: [], undo: () => undefined };
   const state = useDB.getState();
   const userId = state.userId ?? state.profile?.id;
   if (!userId) throw new Error('Sign in before importing transactions.');
@@ -171,7 +191,8 @@ export function commitCsvImport(items: ImportPreviewItem[], preset: CsvPresetId 
     const csvHasExplicitCurrency = Boolean(row.raw && Object.keys(row.raw).some((k) => /(curr|iso|ccy)/i.test(k) && row.raw[k]?.trim()));
     const currency = (csvHasExplicitCurrency && row.currency ? row.currency : acct?.currency || row.currency || baseCurrency) as Currency;
     const isBase = currency.toUpperCase() === baseCurrency.toUpperCase();
-    const fx_rate = isBase ? 1 : (lookupFallbackRate(currency, baseCurrency) ?? 1);
+    const knownRate = isBase ? 1 : lookupFallbackRate(currency, baseCurrency);
+    const fx_rate = knownRate ?? 1;
     const amount_base = isBase ? row.amount : convert(row.amount, fx_rate, currency, baseCurrency);
     const kind = row.kind === 'transfer' ? 'expense' : row.kind;
     return {
@@ -203,22 +224,30 @@ export function commitCsvImport(items: ImportPreviewItem[], preset: CsvPresetId 
       my_share: null,
       exclude_from_budget: item.excludeFromBudget,
       dedupe_key: row.dedupeKey || null,
-      meta: { via: 'import', preset, ...(row.ref ? { ref: row.ref } : {}) },
+      meta: { via: 'import', preset, ...(row.ref ? { ref: row.ref } : {}), ...(knownRate === null ? { fx_missing: true } : {}) },
       created_at: now,
       updated_at: now,
     };
   });
-  putMany('transactions', created);
-
-  for (const id of new Set(chosen.flatMap((item) => item.matchedRuleIds))) {
+  // Transactions and the rule counters they bumped go in one update.
+  const ruleDeltas = new Map<UUID, number>();
+  for (const item of chosen) for (const id of item.matchedRuleIds) ruleDeltas.set(id, (ruleDeltas.get(id) ?? 0) + 1);
+  const entries: Array<['transactions', Transaction] | ['rules', Rule]> = created.map((txn) => ['transactions', txn]);
+  for (const [id, delta] of ruleDeltas) {
     const rule = state.rows.rules[id];
-    if (rule) {
-      // The store mutation is deliberately separate from the imported rows; each count is incremented once per matched transaction below.
-      const delta = chosen.filter((item) => item.matchedRuleIds.includes(id)).length;
-      patch('rules', id, { applied_count: rule.applied_count + delta });
-    }
+    if (rule) entries.push(['rules', { ...rule, applied_count: rule.applied_count + delta }]);
   }
-  return created;
+  putAll(entries as Parameters<typeof putAll>[0]);
+
+  const undo = () => {
+    for (const txn of created) remove('transactions', txn.id);
+    const current = useDB.getState().rows.rules;
+    for (const [id, delta] of ruleDeltas) {
+      const rule = current[id];
+      if (rule) patch('rules', id, { applied_count: Math.max(0, rule.applied_count - delta) });
+    }
+  };
+  return { created, undo };
 }
 
 /** Serializes live ledger transactions into an RFC-4180 CSV string for download. */
@@ -263,11 +292,16 @@ export interface BackupEnvelope {
   data: BackupData;
 }
 
+/** Tables a backup never carries: share links are credentials (a revoked link must not come back). */
+const BACKUP_EXCLUDED: ReadonlySet<TableName> = new Set(['share_links']);
+
+/** Live rows only: no tombstones, no share links, no access tokens (those are not in the store at all). */
 export function buildBackupEnvelope(): BackupEnvelope {
   const state = useDB.getState();
   const data: BackupData = { profile: state.profile };
   for (const table of TABLES) {
-    (data as Record<string, unknown>)[table] = Object.values(state.rows[table]);
+    if (BACKUP_EXCLUDED.has(table)) continue;
+    (data as Record<string, unknown>)[table] = Object.values(state.rows[table]).filter((row) => !(row as { deleted_at?: string | null }).deleted_at);
   }
   return { app: 'money-follows', version: BACKUP_SCHEMA_VERSION, exported_at: new Date().toISOString(), data };
 }
@@ -304,6 +338,7 @@ export function validateBackupJson(rawJson: string): { ok: true; backup: Validat
   const rawTables = isObject(rawData.tables) ? rawData.tables : rawData;
   const data: BackupData = { profile: isObject(rawData.profile) ? rawData.profile as unknown as Profile : null };
   for (const table of TABLES) {
+    if (BACKUP_EXCLUDED.has(table)) continue;
     const rows = rawTables[table];
     if (rows === undefined) continue;
     if (!validRows(rows)) return { ok: false, error: `Backup collection “${table}” must contain rows with id and user_id.` };
@@ -324,21 +359,104 @@ export function validateBackupJson(rawJson: string): { ok: true; backup: Validat
   };
 }
 
-/** Upserts a validated backup into this signed-in owner's local store and sync queue. */
-export function commitBackupRestore(validated: ValidatedBackup): void {
+export interface RestoreCounts { add: number; replace: number; keepLocal: number }
+export interface RestorePlan {
+  totals: RestoreCounts;
+  perTable: Record<string, RestoreCounts>;
+  /** Profile fields the restore will change (empty when none). */
+  profileFieldsChanged: string[];
+}
+
+/** Profile fields that reshape existing history: only restorable into an empty ledger. */
+const GUARDED_PROFILE_FIELDS = ['base_currency', 'timezone', 'month_start_day'] as const;
+const PROFILE_FIELDS_SKIPPED = new Set(['id', 'created_at', 'updated_at']);
+
+const stamp = (value: unknown): number => {
+  const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? ms : -Infinity;
+};
+
+interface RestoreWork {
+  plan: RestorePlan;
+  writes: Array<{ [K in TableName]: [K, TableRow[K]] }[TableName]>;
+  profileChanges: Partial<Profile>;
+}
+
+function computeRestore(validated: ValidatedBackup, userId: string): RestoreWork {
+  const state = useDB.getState();
+  const perTable: Record<string, RestoreCounts> = {};
+  const totals: RestoreCounts = { add: 0, replace: 0, keepLocal: 0 };
+  const writes: RestoreWork['writes'] = [];
+
+  for (const table of TABLES) {
+    if (READ_ONLY.has(table) || BACKUP_EXCLUDED.has(table)) continue;
+    const rows = validated.data[table] as Array<TableRow[typeof table]> | undefined;
+    if (!rows?.length) continue;
+    const counts: RestoreCounts = { add: 0, replace: 0, keepLocal: 0 };
+    const local = state.rows[table] as Record<string, TableRow[typeof table]>;
+    for (const incoming of rows) {
+      const current = local[incoming.id];
+      const row = { ...incoming, user_id: userId, deleted_at: incoming.deleted_at ?? null } as TableRow[typeof table];
+      if (!current) {
+        // A tombstone for something this device never had is nothing worth restoring.
+        if (row.deleted_at) continue;
+        counts.add++;
+        writes.push([table, row] as never);
+      } else if (stamp((incoming as { updated_at?: string }).updated_at) > stamp((current as { updated_at?: string }).updated_at)) {
+        counts.replace++;
+        writes.push([table, row] as never);
+      } else {
+        counts.keepLocal++;
+      }
+    }
+    perTable[table] = counts;
+    totals.add += counts.add;
+    totals.replace += counts.replace;
+    totals.keepLocal += counts.keepLocal;
+  }
+
+  // Profile: a field is touched only if it differs, and the backup is newer than the local profile
+  // or the ledger is empty. Currency, timezone and month start day reshape history, so they only
+  // change into an empty ledger.
+  const profileChanges: Partial<Profile> = {};
+  const incomingProfile = validated.data.profile;
+  const localProfile = state.profile;
+  if (incomingProfile && localProfile) {
+    const ledgerEmpty = !Object.values(state.rows.transactions).some((txn) => !txn.deleted_at);
+    const backupNewer = stamp(incomingProfile.updated_at) > stamp(localProfile.updated_at);
+    if (ledgerEmpty || backupNewer) {
+      const guarded = new Set<string>(GUARDED_PROFILE_FIELDS);
+      for (const [field, value] of Object.entries(incomingProfile)) {
+        if (PROFILE_FIELDS_SKIPPED.has(field)) continue;
+        if (guarded.has(field) && !ledgerEmpty) continue;
+        if (field === 'onboarded_at' && localProfile.onboarded_at) continue;
+        if (JSON.stringify(value) === JSON.stringify((localProfile as unknown as Record<string, unknown>)[field])) continue;
+        (profileChanges as Record<string, unknown>)[field] = value;
+      }
+    }
+  }
+
+  return { plan: { totals, perTable, profileFieldsChanged: Object.keys(profileChanges) }, writes, profileChanges };
+}
+
+/** What a restore would do, without touching anything: show this before asking for confirmation. */
+export function planBackupRestore(validated: ValidatedBackup): RestorePlan {
+  const state = useDB.getState();
+  return computeRestore(validated, state.userId ?? state.profile?.id ?? '').plan;
+}
+
+/**
+ * Merges a validated backup into this signed-in owner's local store and sync queue. A backup row is
+ * written only when the local row is missing or the backup's `updated_at` is newer; a newer local
+ * row is kept. Share links never come back. Returns the plan it executed.
+ */
+export function commitBackupRestore(validated: ValidatedBackup): RestorePlan {
   if (validated.version !== BACKUP_SCHEMA_VERSION) throw new Error(`Refusing to restore unsupported schema version ${validated.version}`);
   const state = useDB.getState();
   const userId = state.userId ?? state.profile?.id;
   if (!userId) throw new Error('Sign in before restoring a backup.');
-  if (validated.data.profile && state.profile) {
-    const { id: _ignored, ...profileChanges } = validated.data.profile;
-    patchProfile(profileChanges);
-  }
-  for (const table of TABLES) {
-    if (READ_ONLY.has(table)) continue;
-    const rows = validated.data[table];
-    if (!rows?.length) continue;
-    const scoped = rows.map((row) => ({ ...row, user_id: userId, deleted_at: row.deleted_at ?? null }));
-    putMany(table, scoped as never);
-  }
+  const { plan, writes, profileChanges } = computeRestore(validated, userId);
+  if (Object.keys(profileChanges).length) patchProfile(profileChanges);
+  if (writes.length) putAll(writes);
+  return plan;
 }

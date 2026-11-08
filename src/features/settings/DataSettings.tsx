@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { DownloadSimple, Trash, UploadSimple, WarningCircle } from '@phosphor-icons/react';
 import { API_URL } from '@/config';
 import { emptyRows, patchProfile, TABLES, useDB, type DBState } from '@/data/store';
+import { clearShortcutKey } from '@/features/capture/keys';
 import { supabase } from '@/data/supabase';
 import { haptic } from '@/lib/haptics';
 import { useGo } from '@/lib/nav';
@@ -103,6 +104,7 @@ export function DataSettings() {
       const { data: sessionData } = await supabase.auth.getSession();
       const token = sessionData.session?.access_token;
       await deleteCloudData(token, API_URL);
+      clearShortcutKey();
 
       useDB.setState((s) => ({
         rows: emptyRows(),

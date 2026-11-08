@@ -49,7 +49,8 @@ export default defineConfig({
   server: { port: 5173, host: true },
   build: {
     target: 'es2022',
-    sourcemap: true,
+    // No source maps in production: the bundle stays readable enough to debug, the sources stay private.
+    sourcemap: false,
     rolldownOptions: {
       output: {
         // Vendor code changes far less often than app code, so it sits in its own chunks: an

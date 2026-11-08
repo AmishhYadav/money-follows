@@ -62,7 +62,7 @@ export interface TableRow {
 export type TableName = keyof TableRow;
 export type Rows = { [K in TableName]: Record<string, TableRow[K]> };
 
-/** Pull order: parents before children (matters only for the very first load's paint). */
+/** Parents before children: the pull order, and the order `putAll` sends a batch in (foreign keys). */
 export const TABLES: TableName[] = [
   'payment_modes',
   'accounts',
@@ -153,6 +153,8 @@ export const CASCADE: Partial<Record<TableName, Array<{ table: TableName; key: s
     { table: 'transaction_lines', key: 'transaction_id' },
     { table: 'shares', key: 'transaction_id' },
     { table: 'attachments', key: 'transaction_id' },
+    // A contribution made by a transaction lives and dies with it; left behind it would count as manual.
+    { table: 'goal_moves', key: 'transaction_id' },
   ],
   categories: [
     { table: 'categories', key: 'parent_id' },
@@ -253,7 +255,11 @@ export function putAll(entries: Array<{ [K in TableName]: [K, TableRow[K]] }[Tab
     }
     return { rows };
   });
-  for (const [t, row] of entries) {
+  // Send parents before children (a transaction before the shares that reference it, a new
+  // recurring rule before the transaction that links to it), or the server rejects the child's
+  // foreign key and sync drops it. Stable, so rows of one table keep the caller's order.
+  const ordered = [...entries].sort(([a], [b]) => TABLES.indexOf(a) - TABLES.indexOf(b));
+  for (const [t, row] of ordered) {
     enqueue({
       id: opId(),
       kind: 'upsert',

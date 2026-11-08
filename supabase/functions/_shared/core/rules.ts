@@ -295,7 +295,9 @@ export function previewRuleBatch(rules: Rule[], transactions: Transaction[]): Ru
       before.category_id = txn.category_id;
       after.category_id = res.target.category_id;
     }
-    if (res.target.payee !== txn.payee) {
+    // The rule engine works on strings, so a null payee went in as ''. Compare like with like: an
+    // untouched null payee is not a change, and a real change keeps null as the "before".
+    if ((res.target.payee ?? '') !== (txn.payee ?? '')) {
       before.payee = txn.payee;
       after.payee = res.target.payee;
     }
@@ -336,7 +338,7 @@ export function previewRuleBatch(rules: Rule[], transactions: Transaction[]): Ru
 }
 
 /**
- * Looks up a payee in the user's payee memory (`payees` table) by exact folded name or alias substring.
+ * Looks up a payee in the user's payee memory (`payees` table) by exact folded name, or by a name/alias of 3+ characters appearing as whole words.
  */
 export function matchPayeeMemory(
   payees: Pick<Payee, 'id' | 'name' | 'aliases' | 'category_id' | 'mode_id' | 'deleted_at'>[],
@@ -345,15 +347,23 @@ export function matchPayeeMemory(
   const needle = fold(rawPayeeOrNote);
   if (!needle) return null;
 
+  // Whole-token match: "ola" matches "ola cabs" but never "coca cola zero". Names and aliases
+  // shorter than 3 characters are too ambiguous to match inside a longer phrase (an exact match is fine).
+  const needleTokens = ` ${needle.split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(' ')} `;
+  const containsWhole = (candidate: string): boolean => {
+    const tokens = candidate.split(/[^\p{L}\p{N}]+/u).filter(Boolean).join(' ');
+    return tokens.length >= 3 && needleTokens.includes(` ${tokens} `);
+  };
+
   for (const p of payees) {
     if (p.deleted_at) continue;
     const pf = fold(p.name);
-    if (pf && (pf === needle || needle.includes(pf))) {
+    if (pf && (pf === needle || containsWhole(pf))) {
       return p;
     }
     for (const alias of p.aliases ?? []) {
       const af = fold(alias);
-      if (af.length >= 2 && (af === needle || needle.includes(af))) {
+      if (af.length >= 2 && (af === needle || containsWhole(af))) {
         return p;
       }
     }

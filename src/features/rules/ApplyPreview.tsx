@@ -1,8 +1,14 @@
 import { useMemo } from 'react';
-import { Card, Pill, Empty, Amount, Button, Sheet } from '../capture/feature-ui';
 import { useAccounts, useCategories, useModes, useProfile } from '@/data/hooks';
+import { fmtDateShort, plural } from '@core/format';
 import { localDateOf } from '@core/dates';
 import type { RuleBatchChange } from '@core/rules';
+import { haptic } from '@/lib/haptics';
+import { Amount } from '@/ui/Amount';
+import { Row, Section } from '@/ui/List';
+import { Sheet, SheetButton } from '@/ui/Sheet';
+import { toast } from '@/ui/Toast';
+import { Empty, Pill } from '../capture/feature-ui';
 import { commitRuleBatch } from './data';
 
 export interface ApplyPreviewProps {
@@ -13,38 +19,23 @@ export interface ApplyPreviewProps {
   onApplied?: (count: number) => void;
 }
 
-export function ApplyPreview({
-  open,
-  onClose,
-  title = 'Preview rule changes',
-  changes,
-  onApplied,
-}: ApplyPreviewProps) {
+const nameMap = (rows: Array<{ id: string; name: string }>) => new Map(rows.map((r) => [r.id, r.name]));
+
+export function ApplyPreview({ open, onClose, title = 'Preview rule changes', changes, onApplied }: ApplyPreviewProps) {
   const categories = useCategories();
   const accounts = useAccounts();
   const modes = useModes();
   const profile = useProfile();
+  const timezone = profile?.timezone ?? 'UTC';
 
-  const catMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const c of categories) m.set(c.id, c.name);
-    return m;
-  }, [categories]);
-
-  const acctMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const a of accounts) m.set(a.id, a.name);
-    return m;
-  }, [accounts]);
-
-  const modeMap = useMemo(() => {
-    const m = new Map<string, string>();
-    for (const mo of modes) m.set(mo.id, mo.name);
-    return m;
-  }, [modes]);
+  const catMap = useMemo(() => nameMap(categories), [categories]);
+  const acctMap = useMemo(() => nameMap(accounts), [accounts]);
+  const modeMap = useMemo(() => nameMap(modes), [modes]);
 
   const handleConfirm = () => {
-    const count = commitRuleBatch(changes);
+    const { count, undo } = commitRuleBatch(changes);
+    haptic('success');
+    toast(`Updated ${plural(count, 'transaction')}`, { action: { label: 'Undo', run: undo } });
     onApplied?.(count);
     onClose();
   };
@@ -54,114 +45,68 @@ export function ApplyPreview({
       open={open}
       onClose={onClose}
       title={title}
-      footer={
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 12,
-          }}
-        >
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
-            {changes.length === 0
-              ? 'No existing entries need changes'
-              : `Updates ${changes.length} ${changes.length === 1 ? 'entry' : 'entries'} in one undoable batch`}
-          </span>
-          <div style={{ display: 'flex', gap: 8 }}>
-            <Button variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button
-              variant="primary"
-              disabled={changes.length === 0}
-              onClick={handleConfirm}
-            >
-              Apply to {changes.length} {changes.length === 1 ? 'entry' : 'entries'}
-            </Button>
-          </div>
-        </div>
+      size="large"
+      leading={<SheetButton onClick={onClose}>Cancel</SheetButton>}
+      trailing={
+        <SheetButton strong disabled={changes.length === 0} onClick={handleConfirm}>
+          {changes.length === 0 ? 'Apply' : `Apply to ${changes.length}`}
+        </SheetButton>
       }
     >
-      {changes.length === 0 ? (
-        <Empty
-          title="Nothing to update"
-          body="All matching entries already have their categories and fields set. Hand-picked categories are never overwritten."
-        />
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-          <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)', marginBottom: 4 }}>
-            Hand-picked categories are preserved. Only uncategorised fields or new tags/review flags are updated.
-          </div>
-          {changes.map((c) => {
-            const t = c.transaction;
-            return (
-              <Card key={t.id} style={{ padding: 12 }}>
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'baseline',
-                    gap: 8,
-                  }}
-                >
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 'var(--text-base)' }}>
-                      {c.after.payee ?? t.payee ?? 'Entry'}
-                    </div>
-                    <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
-                      {new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(`${localDateOf(t.occurred_at, profile?.timezone ?? 'UTC')}T12:00:00Z`))}
-                      {t.note ? ` · ${t.note}` : ''}
-                    </div>
-                  </div>
-                  <Amount value={t.amount} kind={t.kind} size="sm" weight={600} />
-                </div>
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                  {c.after.category_id !== undefined && (
-                    <Pill tone="accent">
-                      {c.before.category_id
-                        ? catMap.get(c.before.category_id) ?? 'Prior'
-                        : 'Uncategorised'}{' '}
-                      → {catMap.get(c.after.category_id ?? '') ?? 'Categorised'}
-                    </Pill>
-                  )}
-                  {c.after.payee !== undefined && (
-                    <Pill tone="accent">
-                      Payee: {c.before.payee || 'None'} → {c.after.payee}
-                    </Pill>
-                  )}
-                  {c.after.account_id !== undefined && (
-                    <Pill tone="accent">
-                      Account → {acctMap.get(c.after.account_id ?? '') ?? 'Assigned'}
-                    </Pill>
-                  )}
-                  {c.after.mode_id !== undefined && (
-                    <Pill tone="accent">
-                      Mode → {modeMap.get(c.after.mode_id ?? '') ?? 'Assigned'}
-                    </Pill>
-                  )}
-                  {c.after.tags !== undefined && (
-                    <Pill tone="accent">
-                      Tags: {c.after.tags.map((tag) => `#${tag}`).join(' ')}
-                    </Pill>
-                  )}
-                  {c.after.needs_review === false && (
-                    <Pill tone="positive">Mark reviewed</Pill>
-                  )}
-                  {c.after.exclude_from_budget !== undefined && (
-                    <Pill>
-                      {c.after.exclude_from_budget
-                        ? 'Exclude from budget'
-                        : 'Include in budget'}
-                    </Pill>
-                  )}
-                </div>
-              </Card>
-            );
-          })}
-        </div>
-      )}
+      <div className="px-4 pt-2 pb-6">
+        {changes.length === 0 ? (
+          <Empty
+            title="Nothing to update"
+            body="Every matching entry already has these fields set. A category you picked yourself is never overwritten."
+          />
+        ) : (
+          <>
+            <p className="mb-4 px-1 text-subhead text-ink-2">
+              {plural(changes.length, 'entry', 'entries')} would change. Categories you picked yourself stay as they are, and you can undo this right after.
+            </p>
+            <Section>
+              {changes.map((c) => {
+                const t = c.transaction;
+                const date = fmtDateShort(localDateOf(t.occurred_at, timezone));
+                return (
+                  <Row
+                    key={t.id}
+                    title={c.after.payee ?? t.payee ?? 'Entry'}
+                    subtitle={
+                      <>
+                        <span className="block">
+                          {date}
+                          {t.note ? ` · ${t.note}` : ''}
+                        </span>
+                        <span className="mt-1.5 flex flex-wrap gap-1.5">
+                          {c.after.category_id !== undefined ? (
+                            <Pill tone="accent">
+                              {c.before.category_id ? (catMap.get(c.before.category_id) ?? 'Previous') : 'Uncategorised'} → {catMap.get(c.after.category_id ?? '') ?? 'Categorised'}
+                            </Pill>
+                          ) : null}
+                          {c.after.payee !== undefined ? (
+                            <Pill tone="accent">
+                              Payee: {c.before.payee || 'None'} → {c.after.payee}
+                            </Pill>
+                          ) : null}
+                          {c.after.account_id !== undefined ? <Pill tone="accent">Account → {acctMap.get(c.after.account_id ?? '') ?? 'Assigned'}</Pill> : null}
+                          {c.after.mode_id !== undefined ? <Pill tone="accent">Mode → {modeMap.get(c.after.mode_id ?? '') ?? 'Assigned'}</Pill> : null}
+                          {c.after.tags !== undefined ? <Pill tone="accent">Tags: {c.after.tags.map((tag) => `#${tag}`).join(' ')}</Pill> : null}
+                          {c.after.needs_review === false ? <Pill tone="positive">Mark reviewed</Pill> : null}
+                          {c.after.exclude_from_budget !== undefined ? (
+                            <Pill>{c.after.exclude_from_budget ? 'Exclude from budget' : 'Include in budget'}</Pill>
+                          ) : null}
+                        </span>
+                      </>
+                    }
+                    accessory={<Amount value={t.amount} currency={t.currency} kind={t.kind === 'adjustment' ? 'neutral' : t.kind} size="body" />}
+                  />
+                );
+              })}
+            </Section>
+          </>
+        )}
+      </div>
     </Sheet>
   );
 }

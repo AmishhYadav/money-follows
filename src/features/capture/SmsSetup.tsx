@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Screen, Section, Card, Pill, Button, Amount, Icon } from './feature-ui';
+import { useMemo, useState } from 'react';
+import { Copy, Key, PaperPlaneTilt, ProhibitInset } from '@phosphor-icons/react';
+import { remove } from '@/data/store';
+import { Amount } from '@/ui/Amount';
+import { Button } from '@/ui/Button';
 import { TextArea } from '@/ui/Controls';
+import { Row, Section } from '@/ui/List';
+import { Screen } from '@/ui/Screen';
+import { toast } from '@/ui/Toast';
+import { Block, Chip, CodeBlock, Pill, StepRow } from './feature-ui';
 import { parseSms } from '@core/sms';
 import { smsHash } from '@core/dedupe';
-import {
-  captureEndpointUrls,
-  captureSmsToInbox,
-  ensureShortcutKey,
-  readStoredShortcutKey,
-  type StoredShortcutKey,
-} from './keys';
+import { captureEndpointUrls, captureSmsToInbox } from './keys';
 
 const SAMPLE_SMS_LIST: Array<{ label: string; body: string }> = [
   {
@@ -36,25 +37,25 @@ const SAMPLE_SMS_LIST: Array<{ label: string; body: string }> = [
 
 const FOUR_STEPS = [
   {
-    step: '1',
+    step: 1,
     title: 'Create a Personal Automation',
     detail:
       'Open the Shortcuts app on your iPhone, switch to the Automation tab at the bottom, tap +, and choose Message.',
   },
   {
-    step: '2',
+    step: 2,
     title: 'Filter by banking keywords',
     detail:
       'Under Message Contains, add "debited", "credited", "spent", and "sent". Leave Sender blank so all bank headers match.',
   },
   {
-    step: '3',
+    step: 3,
     title: 'Choose Run Immediately',
     detail:
       'Select Run Immediately (iOS 17+) so entries land quietly in your inbox without waiting for a confirmation tap.',
   },
   {
-    step: '4',
+    step: 4,
     title: 'Send to Money Follows',
     detail:
       'Select New Blank Automation → add "Get Contents of URL", paste the SMS endpoint URL below, set Method to POST, add JSON key "sms" set to Shortcut Input, and add Authorization: Bearer plus your shortcut key in Headers.',
@@ -62,26 +63,13 @@ const FOUR_STEPS = [
 ];
 
 export function SmsSetup() {
-  const [keyState, setKeyState] = useState<StoredShortcutKey | null>(() =>
-    readStoredShortcutKey(),
-  );
   const [sampleSms, setSampleSms] = useState(SAMPLE_SMS_LIST[0].body);
   const [copied, setCopied] = useState(false);
-  const [savedMsg, setSavedMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!keyState) {
-      void ensureShortcutKey().then(setKeyState);
-    }
-  }, [keyState]);
 
   const smsUrl = useMemo(() => captureEndpointUrls().smsUrl, []);
 
   const parsed = useMemo(() => parseSms(sampleSms), [sampleSms]);
-  const hashPreview = useMemo(
-    () => (sampleSms.trim() ? smsHash(sampleSms).slice(0, 16) : ''),
-    [sampleSms],
-  );
+  const hashPreview = useMemo(() => (sampleSms.trim() ? smsHash(sampleSms).slice(0, 16) : ''), [sampleSms]);
 
   const handleCopyUrl = async () => {
     try {
@@ -89,240 +77,108 @@ export function SmsSetup() {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // ignore
+      toast('Could not copy. Press and hold the address to copy it.', { tone: 'error' });
     }
   };
 
   const handleSaveSample = () => {
     const txn = captureSmsToInbox(sampleSms);
-    if (txn) {
-      setSavedMsg(`Added "${txn.payee}" to your inbox for review.`);
-      setTimeout(() => setSavedMsg(null), 3500);
+    if (!txn) {
+      toast('That message is already in your inbox.', { tone: 'info' });
+      return;
     }
+    toast(`Added "${txn.payee}" to your review inbox`, {
+      action: { label: 'Undo', run: () => void remove('transactions', txn.id) },
+    });
   };
 
   return (
-    <Screen
-      title="SMS capture setup"
-      subtitle="Automatic bank, card, and UPI parsing"
-      back
-    >
+    <Screen title="SMS capture" subtitle="Bank, card and UPI alerts, read on your phone" back="Settings" backTo="/settings">
       <Section
-        title="4-step iPhone setup"
-        subtitle="Uses Apple’s on-device Personal Automation — no third-party SMS reader app needed"
+        title="Set up on iPhone"
+        footer="Uses Apple's Personal Automation, so no extra SMS app is needed."
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <ol>
           {FOUR_STEPS.map((item) => (
-            <Card key={item.step}>
-              <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
-                <div
-                  style={{
-                    width: 28,
-                    height: 28,
-                    borderRadius: 'var(--r-pill)',
-                    background: 'var(--accent-soft)',
-                    color: 'var(--accent-ink)',
-                    fontWeight: 600,
-                    fontSize: 'var(--text-sm)',
-                    display: 'grid',
-                    placeItems: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  {item.step}
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <div style={{ fontWeight: 600, fontSize: 'var(--text-base)' }}>
-                    {item.title}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: 'var(--text-sm)',
-                      color: 'var(--ink-secondary)',
-                      lineHeight: 1.45,
-                    }}
-                  >
-                    {item.detail}
-                  </div>
-                </div>
-              </div>
-            </Card>
+            <StepRow key={item.step} n={item.step} title={item.title}>
+              {item.detail}
+            </StepRow>
           ))}
-        </div>
+        </ol>
       </Section>
 
       <Section
-        title="SMS endpoint URL"
-        subtitle="Paste this into the Get Contents of URL action (POST with JSON field sms)"
+        title="Address to paste"
+        footer="Raw message text is never stored, only the parsed fields and a SHA-256 hash."
       >
-        <Card>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div
-              style={{
-                padding: '10px 12px',
-                borderRadius: 'var(--r-md)',
-                background: 'var(--bg-sunken)',
-                fontFamily: 'var(--font-mono)',
-                fontSize: 'var(--text-xs)',
-                wordBreak: 'break-all',
-              }}
-            >
-              {smsUrl}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
-                Raw SMS text is never stored — only parsed fields and a SHA-256 hash.
-              </span>
-              <Button
-                size="sm"
-                variant="secondary"
-                icon={<Icon name="copy" size={15} />}
-                onClick={handleCopyUrl}
-              >
-                {copied ? 'Copied' : 'Copy URL'}
+        <Block>
+          <CodeBlock label="SMS capture address">{smsUrl}</CodeBlock>
+          <div>
+            <Button size="sm" variant="tinted" icon={<Copy size={15} aria-hidden />} onClick={() => void handleCopyUrl()} aria-live="polite">
+              {copied ? 'Copied' : 'Copy address'}
+            </Button>
+          </div>
+        </Block>
+        <Row icon={<Key size={17} aria-hidden />} title="Shortcut key" subtitle="Copy it, or make one, on the Shortcuts screen" to="/settings/shortcuts" />
+      </Section>
+
+      <Section title="Try a message" footer="Paste a bank alert to see how it is read. Nothing is saved until you send it to your inbox.">
+        <Block>
+          <div role="group" aria-label="Sample messages" className="flex flex-wrap gap-2">
+            {SAMPLE_SMS_LIST.map((sample) => (
+              <Chip key={sample.label} selected={sampleSms === sample.body} onClick={() => setSampleSms(sample.body)}>
+                {sample.label}
+              </Chip>
+            ))}
+          </div>
+          <TextArea
+            label="Message text"
+            rows={3}
+            value={sampleSms}
+            onChange={(e) => setSampleSms(e.target.value)}
+            placeholder="Paste a bank or UPI message"
+          />
+        </Block>
+
+        <div className="border-t-[0.5px] border-hairline">
+          {parsed ? (
+            <Block>
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="min-w-0 text-headline font-semibold break-words">{parsed.merchant || parsed.vpa || 'Transaction found'}</p>
+                <Amount value={parsed.amount} kind={parsed.direction === 'credit' ? 'income' : 'expense'} size="title" />
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                <Pill tone={parsed.direction === 'credit' ? 'positive' : 'neutral'}>{parsed.direction === 'credit' ? 'Money in' : 'Money out'}</Pill>
+                {parsed.accountHint.institution ? <Pill>{parsed.accountHint.institution}</Pill> : null}
+                {parsed.accountHint.type ? <Pill>{parsed.accountHint.type.replace('_', ' ')}</Pill> : null}
+                {parsed.last4 ? <Pill>ending {parsed.last4}</Pill> : null}
+                {parsed.accountHint.mode ? <Pill>{parsed.accountHint.mode.toUpperCase()}</Pill> : null}
+                {parsed.ref ? <Pill>ref {parsed.ref}</Pill> : null}
+                {parsed.vpa ? <Pill>{parsed.vpa}</Pill> : null}
+              </div>
+
+              {parsed.balance !== null ? (
+                <p className="text-subhead text-ink-2">
+                  Balance in the message: <Amount value={parsed.balance} kind="neutral" size="inherit" />
+                </p>
+              ) : null}
+
+              <p className="font-mono text-footnote break-all text-ink-3">sha256 {hashPreview}…</p>
+
+              <Button variant="primary" icon={<PaperPlaneTilt size={17} weight="bold" aria-hidden />} onClick={handleSaveSample}>
+                Send test to inbox
               </Button>
-            </div>
-          </div>
-        </Card>
-      </Section>
-
-      <Section
-        title="Paste a sample SMS to test"
-        subtitle="Verify how HDFC, SBI, ICICI, Axis, Kotak, cards, and UPI alerts are parsed"
-      >
-        <Card>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {SAMPLE_SMS_LIST.map((s) => (
-                <button
-                  key={s.label}
-                  type="button"
-                  onClick={() => setSampleSms(s.body)}
-                  style={{
-                    padding: '4px 10px',
-                    borderRadius: 'var(--r-pill)',
-                    border: '1px solid var(--border-subtle)',
-                    background:
-                      sampleSms === s.body ? 'var(--accent-soft)' : 'var(--bg-sunken)',
-                    color:
-                      sampleSms === s.body ? 'var(--accent-ink)' : 'var(--ink-secondary)',
-                    fontSize: 'var(--text-xs)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-
-            <TextArea
-              label="Sample SMS text"
-              rows={3}
-              value={sampleSms}
-              onChange={(e) => setSampleSms(e.target.value)}
-              placeholder="Paste any bank or UPI SMS here…"
-            />
-
-            {parsed ? (
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 'var(--r-md)',
-                  background: 'var(--bg-sunken)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'baseline',
-                  }}
-                >
-                  <div style={{ fontWeight: 600, fontSize: 'var(--text-md)' }}>
-                    {parsed.merchant || parsed.vpa || 'Transaction detected'}
-                  </div>
-                  <Amount
-                    value={parsed.amount}
-                    kind={parsed.direction === 'credit' ? 'income' : 'expense'}
-                    sign={parsed.direction === 'credit' ? 'always' : 'auto'}
-                    size="md"
-                    weight={600}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  <Pill tone={parsed.direction === 'credit' ? 'positive' : 'neutral'}>
-                    {parsed.direction}
-                  </Pill>
-                  {parsed.accountHint.institution && (
-                    <Pill>{parsed.accountHint.institution}</Pill>
-                  )}
-                  {parsed.accountHint.type && (
-                    <Pill>{parsed.accountHint.type.replace('_', ' ')}</Pill>
-                  )}
-                  {parsed.last4 && <Pill>ending {parsed.last4}</Pill>}
-                  {parsed.accountHint.mode && (
-                    <Pill>{parsed.accountHint.mode.toUpperCase()}</Pill>
-                  )}
-                  {parsed.ref && <Pill>ref {parsed.ref}</Pill>}
-                  {parsed.vpa && <Pill>{parsed.vpa}</Pill>}
-                </div>
-
-                {parsed.balance !== null && (
-                  <div style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-secondary)' }}>
-                    Available balance detected: <Amount value={parsed.balance} size="xs" />
-                  </div>
-                )}
-
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    marginTop: 4,
-                  }}
-                >
-                  <span
-                    style={{
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: 'var(--text-xs)',
-                      color: 'var(--ink-muted)',
-                    }}
-                  >
-                    sha256: {hashPreview}…
-                  </span>
-                  <Button size="sm" variant="primary" onClick={handleSaveSample}>
-                    Send test to inbox
-                  </Button>
-                </div>
-
-                {savedMsg && (
-                  <div
-                    role="status"
-                    style={{ fontSize: 'var(--text-xs)', color: 'var(--pos-ink)' }}
-                  >
-                    {savedMsg}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 'var(--r-md)',
-                  background: 'var(--bg-sunken)',
-                  fontSize: 'var(--text-sm)',
-                  color: 'var(--ink-secondary)',
-                }}
-              >
-                Ignored — this message looks like an OTP, promotional offer, bill reminder, or does not contain a clear debit/credit direction.
-              </div>
-            )}
-          </div>
-        </Card>
+            </Block>
+          ) : (
+            <Block>
+              <p className="flex items-start gap-2 text-subhead text-ink-2">
+                <ProhibitInset size={18} className="mt-px shrink-0" aria-hidden />
+                <span>Ignored. This looks like a one-time code, an offer or a reminder, or it has no clear debit or credit.</span>
+              </p>
+            </Block>
+          )}
+        </div>
       </Section>
     </Screen>
   );

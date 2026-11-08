@@ -4,6 +4,7 @@
 import { clock, localDateOf, zonedNow, zonedToUtc } from '@core/dates.ts';
 import { txnDate } from '@core/ledger.ts';
 import { convert, lookupFallbackRate } from '@core/money.ts';
+import { getCachedFxRows, lookupFxRate } from '@/features/settings/fx';
 import { applyRules } from '@core/rules.ts';
 import { payeeKey } from '@core/text.ts';
 import type { Transaction, TxnKind } from '@core/types.ts';
@@ -132,6 +133,8 @@ export interface SavedDraft {
   entries: Entries;
   /** Rows that did not exist before this save (what Undo takes away). */
   created: Array<[TableName, string]>;
+  /** Every other row in `entries` as it was before the save (what Undo puts back). */
+  previous: Entries;
 }
 
 export function saveDraft(d: Draft, opts: { today: string; timeZone: string; editId?: string; now?: Date }): SavedDraft {
@@ -145,8 +148,9 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
     throw new Error('An exchange rate is required before saving a foreign-currency transaction.');
   }
   const before = opts.editId ? (state.rows.transactions[opts.editId] ?? null) : null;
+  // Rules shape a new entry. An edit is the owner correcting it by hand, so rules stay out of it.
   const ruleResult =
-    d.kind === 'transfer' || d.kind === 'adjustment'
+    before || d.kind === 'transfer' || d.kind === 'adjustment'
       ? null
       : applyRules(Object.values(state.rows.rules), {
           kind: d.kind,
@@ -157,7 +161,7 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
           payee: d.payee,
           note: d.note,
           tags: d.tags,
-          source: before?.source ?? 'manual',
+          source: 'manual',
           needs_review: false,
           exclude_from_budget: d.exclude_from_budget,
         });
@@ -176,21 +180,16 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
   const rate = draft.currency.toUpperCase() === base.toUpperCase() ? 1 : draft.fx_rate!;
   const fromAcc = draft.account_id ? state.rows.accounts[draft.account_id] : undefined;
   const toAcc = draft.to_account_id ? state.rows.accounts[draft.to_account_id] : undefined;
-  let to_amount: number | null = draft.to_amount ?? null;
-  if (draft.kind === 'transfer') {
-    const isSameCurrency = fromAcc && toAcc && fromAcc.currency === toAcc.currency;
-    if (isSameCurrency) {
-      to_amount = null;
-    } else if (fromAcc && toAcc && fromAcc.currency !== toAcc.currency) {
-      const userChangedToAmount = before ? draft.to_amount !== before.to_amount : Boolean(draft.to_amount);
-      const inputsChanged = before && (before.amount !== draft.amount || before.account_id !== draft.account_id || before.to_account_id !== draft.to_account_id);
-      if (!to_amount || (inputsChanged && !userChangedToAmount)) {
-        const crossRate = lookupFallbackRate(fromAcc.currency, toAcc.currency) ?? 1;
-        to_amount = convert(draft.amount, crossRate, fromAcc.currency, toAcc.currency);
-      }
+  // Between currencies a transfer stores what arrived. Quick Add passes it (typed, or its shown
+  // estimate); callers that don't get the same estimate: the latest known rate, else the reference one.
+  let to_amount: number | null = null;
+  if (draft.kind === 'transfer' && fromAcc && toAcc && fromAcc.currency !== toAcc.currency) {
+    if (draft.to_amount && draft.to_amount > 0) to_amount = draft.to_amount;
+    else {
+      const crossRate = lookupFxRate(getCachedFxRows(), fromAcc.currency, toAcc.currency, draft.date)?.rate ?? lookupFallbackRate(fromAcc.currency, toAcc.currency);
+      if (!crossRate) throw new Error(`Enter the amount that arrives in ${toAcc.currency}.`);
+      to_amount = convert(draft.amount, crossRate, fromAcc.currency, toAcc.currency);
     }
-  } else {
-    to_amount = null;
   }
   const fields = {
     kind: draft.kind,
@@ -248,6 +247,10 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
     if (slot.rows) extra.push(...slot.rows(draft.slots![key], txn));
   }
   const entries: Entries = [['transactions', txn], ...extra];
+  const existing = state.rows;
+  const previous = extra.filter(([table, row]) => (existing[table] as Record<string, unknown>)[row.id]).map(
+    ([table, row]) => [table, (existing[table] as Record<string, unknown>)[row.id]] as Entries[number],
+  );
   putAll(entries);
 
   // Remember the account and mode for next time (expenses only: transfers and income differ).
@@ -260,13 +263,16 @@ export function saveDraft(d: Draft, opts: { today: string; timeZone: string; edi
   const created = entries
     .filter(([table, row]) => !(rows[table] as Record<string, unknown>)[row.id])
     .map(([table, row]): [TableName, string] => [table, row.id]);
-  return { txn, before, entries, created };
+  return { txn, before, entries, created, previous };
 }
 
 /** Undo for a save: remove a new transaction and what came with it, or put an edited one back. */
 export function undoSaved(saved: SavedDraft): void {
   if (saved.before) put('transactions', saved.before);
   else remove('transactions', saved.txn.id);
+  // Rows the save changed in place (an edited split's shares, a linked rule) go back as they were,
+  // including the ones it soft-deleted.
+  if (saved.previous.length) putAll(saved.previous);
   for (const [table, id] of saved.created) {
     if (table === 'transactions') continue;
     // Children that cascade with the transaction are already gone; only the rest need removing.

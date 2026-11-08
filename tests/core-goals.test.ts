@@ -149,6 +149,16 @@ describe('goalPlan', () => {
     expect(behind.behindBy).toBe(259_341);
   });
 
+  it('without a start date a dated goal is not called behind (no line to measure against)', () => {
+    const p = goalPlan({ target: 1_000_000, saved: 0, targetDate: '2026-12-31', today: '2026-11-30' });
+    expect(p.status).toBe('onTrack');
+    expect(p.expected).toBeNull();
+    expect(p.behindBy).toBe(0);
+    expect(p.perWeek).toBeGreaterThan(0);
+    // A start on or after the target date is no line either.
+    expect(goalPlan({ target: 1_000_000, saved: 0, targetDate: '2026-12-31', today: '2026-11-30', start: '2026-12-31' }).status).toBe('onTrack');
+  });
+
   it('counts the starting amount as already on the line', () => {
     const p = goalPlan({ target: 1_000_000, saved: 500_000, startSaved: 500_000, targetDate: '2026-12-31', today: '2026-10-01', start: '2026-10-01' });
     expect(p.status).toBe('onTrack');

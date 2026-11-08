@@ -1,22 +1,67 @@
 import { useMemo, useState } from 'react';
-import { Screen, Section, Card, Pill, Empty, Button, Icon, useRules, useTransactions } from '../capture/feature-ui';
-import { Switch } from '@/ui/Controls';
-import {
-  useAccounts,
-  useCategories,
-  useModes,
-  useProfile,
-} from '@/data/hooks';
+import { ArrowDown, ArrowUp, DotsThree, Eye, PencilSimple, Plus } from '@phosphor-icons/react';
+import { useAccounts, useCategories, useModes, useProfile } from '@/data/hooks';
 import { previewRuleBatch, sortRules } from '@core/rules';
+import { plural } from '@core/format';
 import type { Rule } from '@core/types';
-import {
-  describeActions,
-  describeCondition,
-  moveRulePriority,
-  toggleRuleEnabled,
-} from './data';
+import { useMoneyText } from '@/ui/Amount';
+import { Button } from '@/ui/Button';
+import { Switch } from '@/ui/Controls';
+import { Row, Section } from '@/ui/List';
+import { Screen } from '@/ui/Screen';
+import { ActionSheet } from '@/ui/Sheet';
+import { Empty, Pill, useRules, useTransactions } from '../capture/feature-ui';
+import { describeActions, describeCondition, moveRulePriority, toggleRuleEnabled } from './data';
 import { RuleSheet } from './RuleSheet';
 import { ApplyPreview } from './ApplyPreview';
+
+interface RuleItemProps {
+  rule: Rule;
+  condition: string;
+  actions: string[];
+  onEdit: () => void;
+  onMore: () => void;
+}
+
+/** One rule: tap to edit, switch it on or off, or open its menu for order and preview. */
+function RuleItem({ rule, condition, actions, onEdit, onMore }: RuleItemProps) {
+  return (
+    <li className="row flex items-center pl-4">
+      <button
+        type="button"
+        onClick={onEdit}
+        aria-label={`Edit rule ${rule.name}`}
+        className="flex min-h-14 min-w-0 flex-1 flex-col items-start gap-1.5 py-3 pr-2 text-left transition-colors duration-150 hover:bg-press/60 active:bg-press [.row:not(:last-child)_&]:shadow-[inset_0_-0.5px_0_0_var(--color-hairline)]"
+      >
+        <span className={`line-clamp-2 break-words text-body ${rule.enabled ? 'font-medium' : 'text-ink-2'}`}>{rule.name}</span>
+        <span className="line-clamp-2 break-words text-footnote text-ink-2">
+          {rule.enabled ? '' : 'Off. '}If {condition}
+        </span>
+        {actions.length ? (
+          <span className="flex flex-wrap gap-1.5">
+            {actions.map((action) => (
+              <Pill key={action} tone="accent">
+                {action}
+              </Pill>
+            ))}
+          </span>
+        ) : null}
+        {rule.applied_count > 0 ? <span className="text-footnote text-ink-3">Applied {plural(rule.applied_count, 'time')}</span> : null}
+      </button>
+      <div className="flex shrink-0 items-center gap-0.5 self-stretch pr-1 pl-1 [.row:not(:last-child)_&]:shadow-[inset_0_-0.5px_0_0_var(--color-hairline)]">
+        <Switch checked={rule.enabled} onChange={(checked) => toggleRuleEnabled(rule.id, checked)} label={`Rule ${rule.name} is on`} />
+        <button
+          type="button"
+          onClick={onMore}
+          aria-label={`More for ${rule.name}`}
+          className="pressable grid size-11 shrink-0 place-items-center rounded-full text-ink-2 hover:bg-press"
+        >
+          <DotsThree size={22} weight="bold" aria-hidden />
+        </button>
+      </div>
+    </li>
+  );
+}
 
 export function RulesScreen() {
   const rules = useRules();
@@ -25,23 +70,26 @@ export function RulesScreen() {
   const categories = useCategories();
   const modes = useModes();
   const profile = useProfile();
+  const moneyText = useMoneyText();
 
   const [editingRule, setEditingRule] = useState<Rule | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [previewRules, setPreviewRules] = useState<Rule[] | null>(null);
+  const [menuRule, setMenuRule] = useState<Rule | null>(null);
 
   const orderedRules = useMemo(() => sortRules(rules), [rules]);
-
-  const allPreviewChanges = useMemo(
-    () => previewRuleBatch(orderedRules.filter((r) => r.enabled), transactions),
-    [orderedRules, transactions],
-  );
 
   const activePreviewChanges = useMemo(() => {
     const targetRules = previewRules ?? orderedRules.filter((r) => r.enabled);
     return previewRuleBatch(targetRules, transactions);
   }, [previewRules, orderedRules, transactions]);
+
+  // The count on the button is for every active rule; the sheet may show just one.
+  const allPreviewCount = useMemo(
+    () => previewRuleBatch(orderedRules.filter((r) => r.enabled), transactions).length,
+    [orderedRules, transactions],
+  );
 
   const handleOpenNew = () => {
     setEditingRule(null);
@@ -53,212 +101,90 @@ export function RulesScreen() {
     setSheetOpen(true);
   };
 
-  const handlePreviewAll = () => {
-    setPreviewRules(null);
+  const handlePreview = (rule: Rule | null) => {
+    setPreviewRules(rule ? [rule] : null);
     setPreviewOpen(true);
   };
 
-  const handlePreviewSingle = (rule: Rule) => {
-    setPreviewRules([rule]);
-    setPreviewOpen(true);
-  };
+  const menuIndex = menuRule ? orderedRules.findIndex((r) => r.id === menuRule.id) : -1;
+  const menuActions = menuRule
+    ? [
+        { label: 'Edit rule', icon: <PencilSimple size={18} aria-hidden />, onSelect: () => handleOpenEdit(menuRule) },
+        { label: 'See what it would change', icon: <Eye size={18} aria-hidden />, onSelect: () => handlePreview(menuRule) },
+        ...(menuIndex > 0 ? [{ label: 'Move up', icon: <ArrowUp size={18} aria-hidden />, onSelect: () => moveRulePriority(menuRule.id, 'up') }] : []),
+        ...(menuIndex >= 0 && menuIndex < orderedRules.length - 1
+          ? [{ label: 'Move down', icon: <ArrowDown size={18} aria-hidden />, onSelect: () => moveRulePriority(menuRule.id, 'down') }]
+          : []),
+      ]
+    : [];
+
+  const currency = profile?.base_currency ?? 'INR';
 
   return (
     <Screen
       title="Rules"
-      subtitle="Categorise incoming SMS, shortcuts, and imports automatically"
-      back
-      actions={
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Button
-            size="sm"
-            variant="secondary"
-            onClick={handlePreviewAll}
-          >
-            Preview ({allPreviewChanges.length})
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            icon={<Icon name="plus" size={15} />}
-            onClick={handleOpenNew}
-          >
-            New rule
-          </Button>
-        </div>
+      subtitle="Sort new SMS, shortcut and imported entries for you"
+      back="Settings"
+      backTo="/settings"
+      trailing={
+        <button type="button" onClick={handleOpenNew} className="pressable flex h-11 items-center gap-1 rounded-full px-3 text-body font-medium text-tint">
+          <Plus size={16} weight="bold" aria-hidden />
+          New rule
+        </button>
       }
     >
-      <Section
-        title="Priority order"
-        subtitle="Top rules run first. Hand-picked categories on existing entries are never overwritten."
-      >
-        {orderedRules.length === 0 ? (
-          <Empty
-            title="No rules yet"
-            body="Create a rule to automatically categorise Swiggy, Zomato, metro rides, or small UPI spends."
-            action={
-              <Button variant="primary" size="sm" onClick={handleOpenNew}>
-                Create your first rule
-              </Button>
-            }
-          />
-        ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {orderedRules.map((rule, idx) => {
-              const condText = rule.conditions
-                .map((c) =>
-                  describeCondition(c, {
-                    accounts,
-                    categories,
-                    modes,
-                    currency: profile?.base_currency ?? 'INR',
-                  }),
-                )
-                .join(rule.match === 'any' ? ' OR ' : ' AND ');
-              const actionBadges = describeActions(rule.actions, {
-                accounts,
-                categories,
-                modes,
-              });
+      {orderedRules.length === 0 ? (
+        <Empty
+          title="No rules yet"
+          body="A rule files Swiggy and Zomato under Food, or tags small UPI spends, as they arrive."
+          action={
+            <Button variant="primary" onClick={handleOpenNew}>
+              Create your first rule
+            </Button>
+          }
+        />
+      ) : (
+        <>
+          <Section title="Rules" footer="They run from top to bottom. A category you picked yourself is never overwritten.">
+            <ul>
+              {orderedRules.map((rule) => {
+                const condText = rule.conditions
+                  .map((c) => describeCondition(c, { accounts, categories, modes, currency, money: (n) => moneyText(n, { currency }) }))
+                  .join(rule.match === 'any' ? ' or ' : ' and ');
+                return (
+                  <RuleItem
+                    key={rule.id}
+                    rule={rule}
+                    condition={condText}
+                    actions={describeActions(rule.actions, { accounts, categories, modes })}
+                    onEdit={() => handleOpenEdit(rule)}
+                    onMore={() => setMenuRule(rule)}
+                  />
+                );
+              })}
+            </ul>
+          </Section>
 
-              return (
-                <Card
-                  key={rule.id}
-                  style={{
-                    opacity: rule.enabled ? 1 : 0.65,
-                    transition: 'opacity var(--dur) var(--ease)',
-                  }}
-                >
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'flex-start',
-                        gap: 10,
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEdit(rule)}
-                        style={{
-                          background: 'none',
-                          border: 'none',
-                          padding: 0,
-                          textAlign: 'left',
-                          cursor: 'pointer',
-                          color: 'inherit',
-                          flex: 1,
-                        }}
-                      >
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 8,
-                            flexWrap: 'wrap',
-                          }}
-                        >
-                          <span style={{ fontWeight: 600, fontSize: 'var(--text-md)' }}>
-                            {rule.name}
-                          </span>
-                          <Pill>#{idx + 1}</Pill>
-                          {rule.applied_count > 0 && (
-                            <Pill tone="neutral">{rule.applied_count} applied</Pill>
-                          )}
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 'var(--text-xs)',
-                            color: 'var(--ink-secondary)',
-                            marginTop: 4,
-                          }}
-                        >
-                          If {condText}
-                        </div>
-                      </button>
+          <Section footer="See which existing entries the active rules would change. Nothing changes until you apply.">
+            <Row
+              icon={<Eye size={17} aria-hidden />}
+              title="Preview active rules"
+              detail={allPreviewCount > 0 ? plural(allPreviewCount, 'entry', 'entries') : 'Nothing'}
+              onClick={() => handlePreview(null)}
+              chevron
+            />
+          </Section>
+        </>
+      )}
 
-                      <Switch
-                        checked={rule.enabled}
-                        onChange={(checked) => toggleRuleEnabled(rule.id, checked)}
-                        label={`Enable rule ${rule.name}`}
-                      />
-                    </div>
+      <RuleSheet open={sheetOpen} onClose={() => setSheetOpen(false)} rule={editingRule} />
 
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        flexWrap: 'wrap',
-                        gap: 8,
-                      }}
-                    >
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                        {actionBadges.map((badge, bIdx) => (
-                          <Pill key={bIdx} tone="accent">
-                            {badge}
-                          </Pill>
-                        ))}
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={idx === 0}
-                          aria-label={`Move ${rule.name} up`}
-                          onClick={() => moveRulePriority(rule.id, 'up')}
-                        >
-                          <Icon name="arrow-up" size={14} />
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={idx === orderedRules.length - 1}
-                          aria-label={`Move ${rule.name} down`}
-                          onClick={() => moveRulePriority(rule.id, 'down')}
-                        >
-                          <Icon name="arrow-down" size={14} />
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => handlePreviewSingle(rule)}
-                        >
-                          Run
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => handleOpenEdit(rule)}
-                        >
-                          Edit
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                </Card>
-              );
-            })}
-          </div>
-        )}
-      </Section>
-
-      <RuleSheet
-        open={sheetOpen}
-        onClose={() => setSheetOpen(false)}
-        rule={editingRule}
-      />
+      <ActionSheet open={menuRule !== null} onClose={() => setMenuRule(null)} title={menuRule?.name} actions={menuActions} />
 
       <ApplyPreview
         open={previewOpen}
         onClose={() => setPreviewOpen(false)}
-        title={
-          previewRules && previewRules.length === 1
-            ? `Preview "${previewRules[0].name}"`
-            : 'Preview all active rules'
-        }
+        title={previewRules && previewRules.length === 1 ? `Preview "${previewRules[0].name}"` : 'Active rules'}
         changes={activePreviewChanges}
       />
     </Screen>

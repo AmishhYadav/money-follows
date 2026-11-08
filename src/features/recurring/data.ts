@@ -3,7 +3,8 @@
 // suggestions). All maths is core/recurrence.ts; this file gathers store rows and writes.
 
 import { useMemo } from 'react';
-import { addDays, type Period } from '@core/dates.ts';
+import { addDays, localDateOf, type Period } from '@core/dates.ts';
+import { lookupFallbackRate } from '@core/money.ts';
 import {
   afterOccurrence,
   detectRecurring,
@@ -23,6 +24,7 @@ import {
 import type { LocalDate, Recurring, RecurringKind } from '@core/types.ts';
 import { useBaseCurrency, useLedger, useProfile, useTable, useToday } from '@/data/hooks';
 import { patch, patchProfile, put, putAll, remove, restore, rowBase, useDB } from '@/data/store';
+import { getCachedFxRows, lookupFxRate } from '@/features/settings/fx';
 
 /** Kinds that take money out (Home's "next 7 days" and reminders); income is listed separately. */
 export const OUT_KINDS: readonly RecurringKind[] = ['bill', 'subscription', 'emi', 'sip', 'transfer'];
@@ -193,10 +195,20 @@ function alreadyRecorded(ruleId: string, due: LocalDate): boolean {
   return Object.values(useDB.getState().rows.transactions).some((t) => !t.deleted_at && t.dedupe_key === key);
 }
 
+/** Thrown by `markPaid` when a foreign-currency rule has no exchange rate to book it at. The message is fit for a toast. */
+export class MissingFxRateError extends Error {
+  constructor(readonly from: string, readonly to: string) {
+    super(`No exchange rate from ${from} to ${to} yet, so this can't be recorded. Open Settings, then Currency, to refresh rates.`);
+    this.name = 'MissingFxRateError';
+  }
+}
+
 /**
  * Mark the occurrence on `due` paid: one transaction dated now (or `paidOn`), carrying the same
  * dedupe key tick uses, and the rule moves to its next due date, in one write. Never records an
- * occurrence twice. Returns Undo.
+ * occurrence twice. Returns Undo. A foreign-currency rule is booked at the cached rate for the day
+ * it is paid (else the offline reference rate), exactly as Quick Add does; with no rate at all it
+ * throws `MissingFxRateError` and writes nothing, rather than booking the foreign amount 1:1.
  */
 export function markPaid(rule: Recurring, due: LocalDate, opts: { now?: Date; occurredAt?: string } = {}): { created: boolean; undo: () => void } {
   const state = useDB.getState();
@@ -207,9 +219,17 @@ export function markPaid(rule: Recurring, due: LocalDate, opts: { now?: Date; oc
     put('recurrings', advanced);
     return { created: false, undo: () => put('recurrings', before) };
   }
+  const occurredAt = opts.occurredAt ?? (opts.now ?? new Date()).toISOString();
+  let fxRate: number | undefined;
+  if (before.currency.toUpperCase() !== base.toUpperCase()) {
+    const paidOn = localDateOf(occurredAt, state.profile?.timezone ?? 'UTC');
+    const rate = lookupFxRate(getCachedFxRows(), before.currency, base, paidOn)?.rate ?? lookupFallbackRate(before.currency, base);
+    if (!rate || !Number.isFinite(rate) || rate <= 0) throw new MissingFxRateError(before.currency, base);
+    fxRate = rate;
+  }
   const txn = {
     ...rowBase(),
-    ...postingFor(before, due, { occurredAt: opts.occurredAt ?? (opts.now ?? new Date()).toISOString(), baseCurrency: base, source: 'manual' }),
+    ...postingFor(before, due, { occurredAt, baseCurrency: base, fxRate, source: 'manual' }),
     // A foreign-currency bill paid by hand: its rate is a guess, so it waits in the inbox.
     needs_review: before.currency !== base,
   };

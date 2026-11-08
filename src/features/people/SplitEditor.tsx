@@ -4,10 +4,9 @@
 
 import { useMemo, useState } from 'react';
 import { CaretRight, Plus, Trash, UsersThree, WarningCircle, X } from '@phosphor-icons/react';
-import { allocate, formatMoney, parseAmount } from '@core/money.ts';
+import { allocate, parseAmount } from '@core/money.ts';
 import { ME, percentLeft, splitAmount, type SplitDraft, type SplitItem, type SplitMethod, type SplitProblem } from '@core/splits.ts';
 import type { Minor } from '@core/types.ts';
-import { useMoneyFormat } from '@/data/hooks';
 import { haptic } from '@/lib/haptics';
 import { Amount, useMoneyText } from '@/ui/Amount';
 import { Button } from '@/ui/Button';
@@ -153,8 +152,7 @@ export function SplitEditor({
   /** The finished split, or null when it was removed. */
   onDone: (v: SplitDraft | null) => void;
 }) {
-  const fmt = useMoneyFormat();
-  const money = useMoneyText();
+  const moneyText = useMoneyText();
   const people = usePersonMap();
   const groups = useGroups();
   const members = useMemberMap();
@@ -173,7 +171,8 @@ export function SplitEditor({
   const values = useMemo(() => valuesFor(s.method, s.people, texts, total, currency), [s.method, s.people, texts, total, currency]);
   const items: SplitItem[] = useMemo(() => s.items.map((i) => ({ id: i.id, name: i.name.trim(), amount: parseAmount(i.amountText, currency) ?? 0, people: i.people })), [s.items, currency]);
   const result = useMemo(() => splitAmount({ method: s.method, total, people: s.people, values, items }), [s.method, total, s.people, values, items]);
-  const fmtMoney = (n: Minor) => formatMoney(n, { currency, format: fmt.format });
+  // Plain text that honours Hide amounts.
+  const fmtMoney = (n: Minor) => moneyText(n, { currency });
 
   const draft: SplitDraft = { method: s.method, people: s.people, paidBy: s.paidBy, group_id: s.group_id, values, items: s.method === 'items' ? items : [] };
   const myShare = result.shares[s.people.indexOf(ME)] ?? 0;
@@ -360,7 +359,7 @@ export function SplitEditor({
               onRemove={(id) => set({ items: s.items.filter((i) => i.id !== id) })}
               itemTotal={itemTotal}
               total={total}
-              money={money}
+              money={fmtMoney}
             />
           ) : null}
 
@@ -376,7 +375,7 @@ export function SplitEditor({
                       {s.paidBy === id ? <span className="block text-footnote text-ink-2">Paid</span> : null}
                     </span>
                     {s.method === 'exact' ? (
-                      <NumberInput value={texts[id] ?? ''} onChange={(v) => setText(id, v)} label={`${nameOf(id)}'s amount`} placeholder={values[id] ? minorToText(values[id], currency) : '0'} prefix={fmt.currency === 'INR' ? '₹' : currency} />
+                      <NumberInput value={texts[id] ?? ''} onChange={(v) => setText(id, v)} label={`${nameOf(id)}'s amount`} placeholder={values[id] ? minorToText(values[id], currency) : '0'} prefix={currency === 'INR' ? '₹' : currency} />
                     ) : s.method === 'percent' ? (
                       <>
                         <NumberInput value={texts[id] ?? ''} onChange={(v) => setText(id, v)} label={`${nameOf(id)}'s percent`} placeholder={values[id] ? minorToText(values[id], 'INR') : '0'} suffix="%" width="w-20" />

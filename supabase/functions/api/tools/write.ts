@@ -56,6 +56,12 @@ import {
   requireAccountCurrency,
 } from './shared.ts';
 
+// Mirror the CHECKs in 20261104000000_init.sql (transactions.payee <= 80, note <= 500, people.name <= 60).
+const MAX_PAYEE = 80;
+const MAX_NOTE = 500;
+const MAX_PERSON_NAME = 60;
+const MAX_BATCH = 200;
+
 const VALID_KINDS: readonly TxnKind[] = ['expense', 'income', 'transfer', 'adjustment'];
 const VALID_RULE_FIELDS: readonly RuleField[] = [
   'payee',
@@ -140,11 +146,13 @@ export const writeTools: Tool[] = [
               },
               payee: {
                 type: 'string',
-                description: 'Merchant, payee, or counter-party name.',
+                maxLength: MAX_PAYEE,
+                description: `Merchant, payee, or counter-party name (max ${MAX_PAYEE} characters).`,
               },
               note: {
                 type: 'string',
-                description: 'Optional note or memo.',
+                maxLength: MAX_NOTE,
+                description: `Optional note or memo (max ${MAX_NOTE} characters).`,
               },
               category: {
                 type: 'string',
@@ -246,8 +254,8 @@ export const writeTools: Tool[] = [
         })!;
 
         const txDate = optDate(item.date, `items[${i}].date`) ?? ds.today;
-        const payeeRaw = text(item.payee, `items[${i}].payee`, { max: 160, optional: true });
-        const noteRaw = text(item.note, `items[${i}].note`, { max: 1000, optional: true });
+        const payeeRaw = text(item.payee, `items[${i}].payee`, { max: MAX_PAYEE, optional: true });
+        const noteRaw = text(item.note, `items[${i}].note`, { max: MAX_NOTE, optional: true });
         const explicitDedupe = text(item.dedupe_key, `items[${i}].dedupe_key`, {
           max: 200,
           optional: true,
@@ -309,7 +317,7 @@ export const writeTools: Tool[] = [
           needs_review: true,
         }).result;
 
-        const finalPayee = ruled.payee ?? null;
+        const finalPayee = ruled.payee ? ruled.payee.slice(0, MAX_PAYEE) : null;
         const finalPk = payeeKey(finalPayee ?? '');
         let payeeId: string | null = null;
         if (finalPk) {
@@ -461,7 +469,7 @@ export const writeTools: Tool[] = [
     title: 'Update transactions',
     annotations: { destructiveHint: false, idempotentHint: true },
     description:
-      'Batch update existing transactions: assign or change category, rename payee, add/replace tags, update notes, change account/mode/date, or mark reviewed. Never deletes transactions.',
+      'Batch update existing transactions (up to 200 per call): assign or change category, rename payee, add/replace tags, update notes, change account/mode/date. Never deletes transactions and cannot approve them: only the user clears the review flag, in the app’s Inbox. Every spec is validated before anything is written, so a bad id or value fails the whole call with nothing changed. Confirm with the user before a bulk update.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -476,11 +484,13 @@ export const writeTools: Tool[] = [
         },
         payee: {
           type: 'string',
-          description: 'Payee name to set on all `ids`.',
+          maxLength: MAX_PAYEE,
+          description: `Payee name to set on all \`ids\` (max ${MAX_PAYEE} characters).`,
         },
         note: {
           type: 'string',
-          description: 'Note text to set on all `ids`.',
+          maxLength: MAX_NOTE,
+          description: `Note text to set on all \`ids\` (max ${MAX_NOTE} characters).`,
         },
         add_tags: {
           type: 'array',
@@ -500,10 +510,6 @@ export const writeTools: Tool[] = [
           type: 'string',
           description: 'Payment mode ID or name to set on `ids`.',
         },
-        needs_review: {
-          type: 'boolean',
-          description: 'Set needs_review flag (e.g. false after user approves inbox items).',
-        },
         exclude_from_budget: {
           type: 'boolean',
           description: 'Set exclude_from_budget flag.',
@@ -511,21 +517,20 @@ export const writeTools: Tool[] = [
         updates: {
           type: 'array',
           description:
-            'Per-transaction updates when different transactions need different categories/payees/notes.',
+            'Per-transaction updates when different transactions need different categories/payees/notes. `ids` and `updates` together may touch at most 200 transactions.',
           items: {
             type: 'object',
             required: ['id'],
             properties: {
               id: { type: 'string', description: 'Transaction UUID.' },
               category: { type: 'string', description: 'Category ID or name.' },
-              payee: { type: 'string', description: 'New payee name.' },
-              note: { type: 'string', description: 'New note.' },
+              payee: { type: 'string', maxLength: MAX_PAYEE, description: 'New payee name.' },
+              note: { type: 'string', maxLength: MAX_NOTE, description: 'New note.' },
               add_tags: { type: 'array', items: { type: 'string' } },
               tags: { type: 'array', items: { type: 'string' } },
               account: { type: 'string' },
               mode: { type: 'string' },
               date: { type: 'string', description: 'YYYY-MM-DD' },
-              needs_review: { type: 'boolean' },
               exclude_from_budget: { type: 'boolean' },
             },
             additionalProperties: false,
@@ -535,6 +540,13 @@ export const writeTools: Tool[] = [
       additionalProperties: false,
     },
     run: async (a, ctx) => {
+      // Claude can never approve inbox items; the owner does that in the app. Dispatch already
+      // rejects unknown keys, this guards direct callers too.
+      if (a.needs_review !== undefined) {
+        throw new ToolError(
+          'update_transactions cannot change needs_review. The user approves inbox items themselves in the app.',
+        );
+      }
       const ds = await loadUserDataset(ctx);
       const txById = new Map(ds.transactions.filter((t) => !t.deleted_at).map((t) => [t.id, t]));
 
@@ -548,14 +560,13 @@ export const writeTools: Tool[] = [
         account?: string | null;
         mode?: string | null;
         date?: LocalDate | null;
-        needs_review?: boolean;
         exclude_from_budget?: boolean;
       }
 
       const specs: PatchSpec[] = [];
 
       if (Array.isArray(a.ids) && a.ids.length > 0) {
-        const sharedIds = list<string>(a.ids, 'ids', 200);
+        const sharedIds = list<string>(a.ids, 'ids', MAX_BATCH);
         for (const rawId of sharedIds) {
           if (typeof rawId !== 'string' || !rawId.trim()) {
             throw new ToolError('Each entry in ids must be a non-empty transaction ID string.');
@@ -563,13 +574,12 @@ export const writeTools: Tool[] = [
           specs.push({
             id: rawId.trim(),
             category: text(a.category, 'category', { optional: true }),
-            payee: text(a.payee, 'payee', { max: 160, optional: true }),
-            note: text(a.note, 'note', { max: 1000, optional: true }),
+            payee: text(a.payee, 'payee', { max: MAX_PAYEE, optional: true }),
+            note: text(a.note, 'note', { max: MAX_NOTE, optional: true }),
             add_tags: a.add_tags,
             tags: a.tags,
             account: text(a.account, 'account', { optional: true }),
             mode: text(a.mode, 'mode', { optional: true }),
-            needs_review: typeof a.needs_review === 'boolean' ? a.needs_review : undefined,
             exclude_from_budget:
               typeof a.exclude_from_budget === 'boolean' ? a.exclude_from_budget : undefined,
           });
@@ -577,21 +587,28 @@ export const writeTools: Tool[] = [
       }
 
       if (Array.isArray(a.updates) && a.updates.length > 0) {
-        const perItemUpdates = list<Record<string, unknown>>(a.updates, 'updates', 200);
+        const perItemUpdates = list<Record<string, unknown>>(a.updates, 'updates', MAX_BATCH);
         for (let i = 0; i < perItemUpdates.length; i++) {
           const u = perItemUpdates[i];
+          if (!u || typeof u !== 'object' || Array.isArray(u)) {
+            throw new ToolError(`updates[${i}] must be an object.`);
+          }
+          if (u.needs_review !== undefined) {
+            throw new ToolError(
+              `updates[${i}].needs_review is not allowed: the user approves inbox items themselves in the app.`,
+            );
+          }
           const id = text(u.id, `updates[${i}].id`)!;
           specs.push({
             id,
             category: text(u.category, `updates[${i}].category`, { optional: true }),
-            payee: text(u.payee, `updates[${i}].payee`, { max: 160, optional: true }),
-            note: text(u.note, `updates[${i}].note`, { max: 1000, optional: true }),
+            payee: text(u.payee, `updates[${i}].payee`, { max: MAX_PAYEE, optional: true }),
+            note: text(u.note, `updates[${i}].note`, { max: MAX_NOTE, optional: true }),
             add_tags: u.add_tags,
             tags: u.tags,
             account: text(u.account, `updates[${i}].account`, { optional: true }),
             mode: text(u.mode, `updates[${i}].mode`, { optional: true }),
             date: optDate(u.date, `updates[${i}].date`),
-            needs_review: typeof u.needs_review === 'boolean' ? u.needs_review : undefined,
             exclude_from_budget:
               typeof u.exclude_from_budget === 'boolean' ? u.exclude_from_budget : undefined,
           });
@@ -603,43 +620,40 @@ export const writeTools: Tool[] = [
           'Provide either `ids` with fields to update, or `updates` with per-transaction patches.',
         );
       }
-
-      const updated: Array<{
-        id: string;
-        payee: string | null;
-        category_id: string | null;
-        category_name: string | null;
-        tags: string[];
-        needs_review: boolean;
-      }> = [];
+      if (specs.length > MAX_BATCH) {
+        throw new ToolError(
+          `At most ${MAX_BATCH} transactions can be updated per call (got ${specs.length} across ids and updates). Split the work into smaller batches.`,
+        );
+      }
 
       const catById = new Map(ds.categories.map((c) => [c.id, c]));
       const nowIso = new Date().toISOString();
 
+      // Phase 1: validate every spec and build its patch. Nothing is written here, so a bad
+      // spec fails the whole call with the ledger untouched. Repeated ids are merged in order.
+      const patches = new Map<string, Record<string, unknown>>();
+      const working = new Map(txById);
       for (const spec of specs) {
-        const existing = txById.get(spec.id);
+        const existing = working.get(spec.id);
         if (!existing) {
           throw new ToolError(`Transaction "${spec.id}" was not found in the user’s ledger.`);
         }
 
-        const patch: Record<string, unknown> = { updated_at: nowIso };
+        const patch: Record<string, unknown> = {};
 
         if (spec.category !== undefined && spec.category !== null) {
           const preferred = existing.kind === 'income' ? 'income' : 'expense';
           const cat = resolveCategory(ds.categories, spec.category, preferred);
           if (!cat) {
-            throw new ToolError(`Category "${spec.category}" not found.`);
+            throw new ToolError(
+              `Category "${spec.category}" not found. Call list_categories to see valid names and IDs.`,
+            );
           }
           patch.category_id = cat.id;
         }
 
-        if (spec.payee !== undefined && spec.payee !== null) {
-          patch.payee = spec.payee;
-        }
-
-        if (spec.note !== undefined && spec.note !== null) {
-          patch.note = spec.note;
-        }
+        if (spec.payee !== undefined && spec.payee !== null) patch.payee = spec.payee;
+        if (spec.note !== undefined && spec.note !== null) patch.note = spec.note;
 
         if (spec.account !== undefined && spec.account !== null) {
           const acc = resolveAccount(ds.accounts, spec.account);
@@ -662,10 +676,6 @@ export const writeTools: Tool[] = [
           patch.occurred_at = dateToOccurredAt(spec.date, ds.timeZone);
         }
 
-        if (spec.needs_review !== undefined) {
-          patch.needs_review = spec.needs_review;
-        }
-
         if (spec.exclude_from_budget !== undefined) {
           patch.exclude_from_budget = spec.exclude_from_budget;
         }
@@ -677,18 +687,36 @@ export const writeTools: Tool[] = [
           patch.tags = [...merged].slice(0, 20);
         }
 
+        patches.set(spec.id, { ...(patches.get(spec.id) ?? {}), ...patch });
+        working.set(spec.id, { ...existing, ...patch } as Transaction);
+      }
+
+      // Phase 2: write. Idempotent, so a retry after a mid-way database error is safe.
+      const updated: Array<{
+        id: string;
+        payee: string | null;
+        category_id: string | null;
+        category_name: string | null;
+        tags: string[];
+        needs_review: boolean;
+      }> = [];
+      for (const [id, patch] of patches) {
         const { data, error } = await ctx.admin
           .from('transactions')
-          .update(patch)
-          .eq('id', existing.id)
+          .update({ ...patch, updated_at: nowIso })
+          .eq('id', id)
           .eq('user_id', ctx.userId)
           .is('deleted_at', null)
           .select('*')
           .single();
 
-        if (error) throw new Error(`transactions update (${existing.id}): ${error.message}`);
+        if (error) {
+          console.error(`[mcp] transactions update (${id}) failed:`, error.message);
+          throw new Error(
+            `The database rejected an update after ${updated.length} of ${patches.size} were saved. Running the same call again is safe.`,
+          );
+        }
         const row = data as Transaction;
-        txById.set(row.id, row);
         updated.push({
           id: row.id,
           payee: row.payee,
@@ -702,6 +730,8 @@ export const writeTools: Tool[] = [
       return {
         updated_count: updated.length,
         transactions: updated,
+        inbox_notice:
+          'needs_review was left unchanged. The user approves inbox items in the app.',
       };
     },
   },
@@ -711,7 +741,7 @@ export const writeTools: Tool[] = [
     title: 'Create auto-categorisation rule',
     annotations: { destructiveHint: false },
     description:
-      'Create an auto-categorisation rule so future transactions (and optionally existing uncategorized/inbox transactions) matching the conditions are automatically categorized, renamed, or tagged.',
+      'Create an auto-categorisation rule so future transactions matching the conditions are automatically categorized, renamed, or tagged. It cannot auto-approve inbox items. `apply_to_existing` is a dry run only: it returns how many existing transactions the rule would change plus a sample, and changes nothing. The user applies a rule to past transactions in the app (Settings -> Rules -> open the rule -> Preview). Confirm the conditions with the user first.',
     inputSchema: {
       type: 'object',
       required: ['name', 'conditions', 'actions'],
@@ -768,7 +798,11 @@ export const writeTools: Tool[] = [
           properties: {
             category: { type: 'string', description: 'Category ID or name to assign.' },
             category_id: { type: 'string', description: 'Category UUID to assign.' },
-            payee: { type: 'string', description: 'Normalized payee name to set.' },
+            payee: {
+              type: 'string',
+              maxLength: MAX_PAYEE,
+              description: `Normalized payee name to set (max ${MAX_PAYEE} characters).`,
+            },
             tags_add: {
               type: 'array',
               items: { type: 'string' },
@@ -777,14 +811,13 @@ export const writeTools: Tool[] = [
             mode: { type: 'string', description: 'Payment mode ID or name.' },
             account: { type: 'string', description: 'Account ID or name.' },
             exclude_from_budget: { type: 'boolean' },
-            mark_reviewed: { type: 'boolean' },
           },
           additionalProperties: false,
         },
         apply_to_existing: {
           type: 'boolean',
           description:
-            'If true, apply this rule immediately to existing uncategorized or needs_review transactions.',
+            'If true, also return a preview (count and sample) of existing uncategorized or inbox transactions the rule would change. Writes nothing: the user applies it in the app.',
         },
       },
       additionalProperties: false,
@@ -867,7 +900,7 @@ export const writeTools: Tool[] = [
         }
         actions.category_id = cat.id;
       }
-      const payeeAction = text(actObj.payee, 'actions.payee', { max: 160, optional: true });
+      const payeeAction = text(actObj.payee, 'actions.payee', { max: MAX_PAYEE, optional: true });
       if (payeeAction) actions.payee = payeeAction;
 
       if (actObj.tags_add !== undefined) {
@@ -888,13 +921,15 @@ export const writeTools: Tool[] = [
       if (typeof actObj.exclude_from_budget === 'boolean') {
         actions.exclude_from_budget = actObj.exclude_from_budget;
       }
-      if (typeof actObj.mark_reviewed === 'boolean') {
-        actions.mark_reviewed = actObj.mark_reviewed;
+      if (actObj.mark_reviewed !== undefined) {
+        throw new ToolError(
+          'The mark_reviewed action is not available to Claude: the user approves inbox items themselves in the app. Remove it and keep the other actions.',
+        );
       }
 
       if (Object.keys(actions).length === 0) {
         throw new ToolError(
-          'actions must set at least one field (category, payee, tags_add, mode, account, exclude_from_budget, or mark_reviewed).',
+          'actions must set at least one field (category, payee, tags_add, mode, account, or exclude_from_budget).',
         );
       }
 
@@ -930,32 +965,26 @@ export const writeTools: Tool[] = [
           }),
       );
 
-      let appliedCount = 0;
-      if (a.apply_to_existing === true && matchingExisting.length > 0) {
-        for (const tx of matchingExisting) {
-          if (!tx.needs_review && tx.category_id !== null) continue;
-          const patch: Record<string, unknown> = { updated_at: nowIso };
-          if (actions.category_id && !tx.category_id) patch.category_id = actions.category_id;
-          if (actions.payee) patch.payee = actions.payee;
-          if (actions.tags_add && actions.tags_add.length > 0) {
-            patch.tags = [...new Set([...(tx.tags ?? []), ...actions.tags_add])];
-          }
-          if (typeof actions.exclude_from_budget === 'boolean') {
-            patch.exclude_from_budget = actions.exclude_from_budget;
-          }
-          if (actions.mark_reviewed === true) {
-            patch.needs_review = false;
-          }
-          const { error: upErr } = await ctx.admin
-            .from('transactions')
-            .update(patch)
-            .eq('id', tx.id)
-            .eq('user_id', ctx.userId)
-            .is('deleted_at', null);
-          if (!upErr) appliedCount++;
-        }
-        ruleRow.applied_count = appliedCount;
-      }
+      // apply_to_existing is a dry run: bulk changes to the ledger need the owner's preview
+      // and confirmation, which happens in the app (Settings -> Rules -> Preview).
+      const wouldChange = matchingExisting.filter(
+        (tx) => tx.needs_review || tx.category_id === null,
+      );
+      const preview =
+        a.apply_to_existing === true
+          ? {
+              would_change_count: wouldChange.length,
+              sample: wouldChange.slice(0, 10).map((tx) => ({
+                id: tx.id,
+                date: localDateOf(tx.occurred_at, ds.timeZone),
+                payee: tx.payee,
+                amount: tx.amount,
+                amount_formatted: fmtMoney(tx.amount, tx.currency),
+                category_id: tx.category_id,
+              })),
+              note: 'Nothing was changed. The user applies the rule to past transactions in the app: Settings -> Rules -> open the rule -> Preview.',
+            }
+          : null;
 
       const { data, error } = await ctx.admin
         .from('rules')
@@ -967,7 +996,8 @@ export const writeTools: Tool[] = [
       return {
         rule: data,
         matching_transactions_count: matchingExisting.length,
-        applied_to_existing_count: appliedCount,
+        applied_to_existing_count: 0,
+        ...(preview ? { apply_to_existing_preview: preview } : {}),
       };
     },
   },
@@ -992,11 +1022,13 @@ export const writeTools: Tool[] = [
         },
         payee: {
           type: 'string',
-          description: 'Restaurant, merchant, or bill title.',
+          maxLength: MAX_PAYEE,
+          description: `Restaurant, merchant, or bill title (max ${MAX_PAYEE} characters).`,
         },
         note: {
           type: 'string',
-          description: 'Optional note or item breakdown.',
+          maxLength: MAX_NOTE,
+          description: `Optional note or item breakdown (max ${MAX_NOTE} characters).`,
         },
         date: {
           type: 'string',
@@ -1111,8 +1143,8 @@ export const writeTools: Tool[] = [
 
       const rawParticipants = list<Record<string, unknown>>(a.participants, 'participants', 30);
       const txDate = optDate(a.date, 'date') ?? ds.today;
-      const payeeRaw = text(a.payee, 'payee', { max: 160, optional: true }) ?? 'Split expense';
-      const noteRaw = text(a.note, 'note', { max: 1000, optional: true });
+      const payeeRaw = text(a.payee, 'payee', { max: MAX_PAYEE, optional: true }) ?? 'Split expense';
+      const noteRaw = text(a.note, 'note', { max: MAX_NOTE, optional: true });
 
       const account = resolveAccount(
         ds.accounts,
@@ -1141,8 +1173,11 @@ export const writeTools: Tool[] = [
         throw new ToolError(`Group "${groupRef}" not found.`);
       }
 
+      // People named in the split but not yet known are only *planned* here. Nothing is written
+      // until the whole split has validated, so a bad request can't leave stray people behind.
       const peoplePool: Person[] = [...ds.people];
-      const ensurePerson = async (ref: string): Promise<string> => {
+      const newPeople: Person[] = [];
+      const ensurePerson = (ref: string, field: string): string => {
         const clean = ref.trim();
         if (fold(clean) === 'me' || fold(clean) === 'self' || fold(clean) === 'i') {
           return ME;
@@ -1150,11 +1185,18 @@ export const writeTools: Tool[] = [
         const found = resolvePerson(peoplePool, clean);
         if (found) return found.id;
 
+        const personName = clean.replace(/^@/, '').trim();
+        if (!personName) throw new ToolError(`"${field}" is not a usable person name.`);
+        if (personName.length > MAX_PERSON_NAME) {
+          throw new ToolError(
+            `"${field}" is longer than ${MAX_PERSON_NAME} characters, so it can't be a new person's name. Use a shorter name or an existing person's ID.`,
+          );
+        }
         const nowIso = new Date().toISOString();
         const newPerson: Person = {
           id: uuid(),
           user_id: ctx.userId,
-          name: clean.replace(/^@/, '').slice(0, 80),
+          name: personName,
           upi_id: null,
           phone: null,
           color: 'blue',
@@ -1165,19 +1207,13 @@ export const writeTools: Tool[] = [
           updated_at: nowIso,
           deleted_at: null,
         };
-        const { data, error } = await ctx.admin
-          .from('people')
-          .insert(newPerson)
-          .select('*')
-          .single();
-        if (error) throw new Error(`people insert: ${error.message}`);
-        const created = data as Person;
-        peoplePool.push(created);
-        return created.id;
+        peoplePool.push(newPerson);
+        newPeople.push(newPerson);
+        return newPerson.id;
       };
 
       const paidByRef = text(a.paid_by, 'paid_by', { optional: true }) ?? ME;
-      const paidByKey = await ensurePerson(paidByRef);
+      const paidByKey = ensurePerson(paidByRef, 'paid_by');
       const paidByPersonId = paidByKey === ME ? null : paidByKey;
 
       const participantEntries: Array<{
@@ -1190,7 +1226,7 @@ export const writeTools: Tool[] = [
       for (let i = 0; i < rawParticipants.length; i++) {
         const pObj = rawParticipants[i];
         const pRef = text(pObj.person, `participants[${i}].person`)!;
-        const key = await ensurePerson(pRef);
+        const key = ensurePerson(pRef, `participants[${i}].person`);
         const exact = readMoneyInput(pObj, 'amount', 'amount_minor', {
           required: false,
           allowZero: true,
@@ -1199,6 +1235,12 @@ export const writeTools: Tool[] = [
         });
         const percent = typeof pObj.percent === 'number' ? pObj.percent : undefined;
         const shares = typeof pObj.shares === 'number' ? pObj.shares : undefined;
+        if (percent !== undefined && (!Number.isFinite(percent) || percent < 0 || percent > 100)) {
+          throw new ToolError(`participants[${i}].percent must be between 0 and 100.`);
+        }
+        if (shares !== undefined && (!Number.isFinite(shares) || shares < 0 || shares > 1000)) {
+          throw new ToolError(`participants[${i}].shares must be between 0 and 1000.`);
+        }
         participantEntries.push({ key, exact, percent, shares });
       }
 
@@ -1252,7 +1294,7 @@ export const writeTools: Tool[] = [
           const betweenRefs = list<string>(it.between, `items[${i}].between`, 30);
           const betweenKeys: string[] = [];
           for (const br of betweenRefs) {
-            betweenKeys.push(await ensurePerson(String(br)));
+            betweenKeys.push(ensurePerson(String(br), `items[${i}].between`));
           }
           splitItems.push({
             id: uuid(),
@@ -1302,26 +1344,73 @@ export const writeTools: Tool[] = [
       });
 
       const personById = new Map(peoplePool.map((p) => [p.id, p]));
+      const allocations = computed.entries.map((al) => ({
+        person_id: al.who === ME ? null : al.who,
+        name: al.who === ME ? 'You' : (personById.get(al.who)?.name ?? al.who),
+        amount: al.amount,
+        amount_formatted: fmtMoney(al.amount, ds.currency),
+      }));
+
+      const nowIso = new Date().toISOString();
+      const buildShareRows = (txId: string) =>
+        rowsForShares.map((s) => ({
+          id: uuid(),
+          user_id: ctx.userId,
+          transaction_id: txId,
+          person_id: s.person_id,
+          amount: s.amount,
+          created_at: nowIso,
+          updated_at: nowIso,
+          deleted_at: null,
+        }));
+      const insertNewPeople = async () => {
+        if (newPeople.length === 0) return;
+        const { error } = await ctx.admin.from('people').insert(newPeople);
+        if (error) {
+          console.error('[mcp] people insert failed:', error.message);
+          throw new Error('Could not save the new people for this split. Nothing else was written.');
+        }
+      };
+      const removeNewPeople = async () => {
+        if (newPeople.length === 0) return;
+        const { error } = await ctx.admin
+          .from('people')
+          .delete()
+          .eq('user_id', ctx.userId)
+          .in('id', newPeople.map((p) => p.id));
+        if (error) console.error('[mcp] rollback of new people failed:', error.message);
+      };
 
       if (existingDup) {
+        // A replay normally changes nothing. If the first attempt died between the transaction
+        // and its shares, the replay repairs the missing shares instead of leaving a split
+        // transaction that owes nobody anything.
+        const wasSplit = !!existingDup.meta && typeof existingDup.meta === 'object' && 'split' in existingDup.meta;
+        const hasShares = ds.shares.some((sh) => sh.transaction_id === existingDup.id && !sh.deleted_at);
+        let repaired = false;
+        if (wasSplit && !hasShares && rowsForShares.length > 0) {
+          await insertNewPeople();
+          const { error: shErr } = await ctx.admin.from('shares').insert(buildShareRows(existingDup.id));
+          if (shErr) {
+            console.error('[mcp] shares repair failed:', shErr.message);
+            await removeNewPeople();
+            throw new Error('Could not restore the shares for this split. Try the same call again.');
+          }
+          repaired = true;
+        }
         return {
           deduplicated: true,
+          repaired_missing_shares: repaired,
           transaction_id: existingDup.id,
           total,
           total_formatted: fmtMoney(total, ds.currency),
           my_share: existingDup.my_share ?? myShare,
           my_share_formatted: fmtMoney(existingDup.my_share ?? myShare, ds.currency),
-          allocations: computed.entries.map((al) => ({
-            person_id: al.who === ME ? null : al.who,
-            name: al.who === ME ? 'You' : (personById.get(al.who)?.name ?? al.who),
-            amount: al.amount,
-            amount_formatted: fmtMoney(al.amount, ds.currency),
-          })),
+          allocations,
         };
       }
 
       const txId = uuid();
-      const nowIso = new Date().toISOString();
       const occurredAt = dateToOccurredAt(txDate, ds.timeZone);
       const txRow: Transaction = {
         id: txId,
@@ -1357,23 +1446,24 @@ export const writeTools: Tool[] = [
         deleted_at: null,
       };
 
+      // Order: people, transaction, shares. If a later step fails, undo what this call created
+      // (its own fresh rows only) so a retry starts clean.
+      await insertNewPeople();
       const { error: txErr } = await ctx.admin.from('transactions').insert(txRow);
-      if (txErr) throw new Error(`transactions insert: ${txErr.message}`);
+      if (txErr) {
+        console.error('[mcp] transactions insert failed:', txErr.message);
+        await removeNewPeople();
+        throw new Error('Could not save the split expense. Nothing was written.');
+      }
 
-      const dbShares = rowsForShares.map((s) => ({
-        id: uuid(),
-        user_id: ctx.userId,
-        transaction_id: txId,
-        person_id: s.person_id,
-        amount: s.amount,
-        created_at: nowIso,
-        updated_at: nowIso,
-        deleted_at: null,
-      }));
-
-      if (dbShares.length > 0) {
-        const { error: shErr } = await ctx.admin.from('shares').insert(dbShares);
-        if (shErr) throw new Error(`shares insert: ${shErr.message}`);
+      if (rowsForShares.length > 0) {
+        const { error: shErr } = await ctx.admin.from('shares').insert(buildShareRows(txId));
+        if (shErr) {
+          console.error('[mcp] shares insert failed:', shErr.message);
+          await ctx.admin.from('transactions').delete().eq('id', txId).eq('user_id', ctx.userId);
+          await removeNewPeople();
+          throw new Error('Could not save the shares for this split. Nothing was written; try again.');
+        }
       }
 
       return {
@@ -1389,12 +1479,8 @@ export const writeTools: Tool[] = [
         my_share_formatted: fmtMoney(myShare, ds.currency),
         needs_review: true,
         source: 'claude',
-        allocations: computed.entries.map((al) => ({
-          person_id: al.who === ME ? null : al.who,
-          name: al.who === ME ? 'You' : (personById.get(al.who)?.name ?? al.who),
-          amount: al.amount,
-          amount_formatted: fmtMoney(al.amount, ds.currency),
-        })),
+        allocations,
+        new_people_created: newPeople.map((p) => p.name),
       };
     },
   },

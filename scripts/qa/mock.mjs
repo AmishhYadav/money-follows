@@ -72,7 +72,7 @@ const FKS = [
   ['budgets', 'category_id', 'categories', 'cascade'],
   ['budget_overrides', 'budget_id', 'budgets', 'cascade'],
   ['goal_moves', 'goal_id', 'goals', 'cascade'],
-  ['goal_moves', 'transaction_id', 'transactions', 'null'],
+  ['goal_moves', 'transaction_id', 'transactions', 'cascade'],
   ['templates', 'category_id', 'categories', 'null'],
   ['templates', 'account_id', 'accounts', 'null'],
   ['templates', 'to_account_id', 'accounts', 'null'],

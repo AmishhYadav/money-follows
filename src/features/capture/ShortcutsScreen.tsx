@@ -1,18 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router';
-import { Screen, Section, Card, Pill, List, Row, TextField, Button, Amount, Icon, usePayees, useRules } from './feature-ui';
-import {
-  useAccounts,
-  useCategories,
-  useModes,
-} from '@/data/hooks';
+import { useId, useMemo, useState } from 'react';
+import { ArrowsClockwise, CaretRight, Copy, Funnel, PaperPlaneTilt, Sparkle, Tray } from '@phosphor-icons/react';
+import { remove } from '@/data/store';
+import { useAccounts, useCategories, useModes } from '@/data/hooks';
+import { Amount } from '@/ui/Amount';
+import { Button } from '@/ui/Button';
+import { TextField } from '@/ui/Controls';
+import { Row, Section } from '@/ui/List';
+import { Collapse } from '@/ui/Motion';
+import { Screen } from '@/ui/Screen';
+import { ActionSheet } from '@/ui/Sheet';
+import { toast } from '@/ui/Toast';
 import { parseQuickText } from '@core/quicktext';
 import { applyRules } from '@core/rules';
 import { todayISO } from '@core/dates';
+import { fmtDateShort, plural } from '@core/format';
+import { Block, Chip, CodeBlock, Pill, useRules, usePayees } from './feature-ui';
 import {
   captureEndpointUrls,
   captureQuickTextToInbox,
-  ensureShortcutKey,
   generateShortcutKey,
   readStoredShortcutKey,
   revokeShortcutKey,
@@ -85,32 +90,74 @@ const SAMPLE_PHRASES = [
   '1200 groceries icici card',
 ];
 
+/** One recipe in the gallery: a row that opens its steps, address and (for POST) body. */
+function RecipeItem({ recipe, url, open, copied, onToggle, onCopy }: {
+  recipe: ShortcutRecipe;
+  url: string;
+  open: boolean;
+  copied: boolean;
+  onToggle: () => void;
+  onCopy: () => void;
+}) {
+  const panel = useId();
+  return (
+    <li className="relative after:absolute after:right-0 after:bottom-0 after:left-[60px] after:h-[0.5px] after:bg-hairline last:after:hidden">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={panel}
+        onClick={onToggle}
+        className="flex min-h-11 w-full items-center gap-3 py-3 pr-4 pl-4 text-left transition-colors duration-150 hover:bg-press/60 active:bg-press"
+      >
+        <span className="grid size-8 shrink-0 place-items-center rounded-full bg-tint-soft text-tint" aria-hidden>
+          <Sparkle size={17} weight="fill" />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-body">{recipe.title}</span>
+          <span className="mt-0.5 block text-footnote text-ink-2">
+            {recipe.trigger} · {recipe.method}
+          </span>
+        </span>
+        <CaretRight size={13} weight="bold" className={`shrink-0 text-ink-3/80 transition-transform duration-200 ${open ? 'rotate-90' : ''}`} aria-hidden />
+      </button>
+      <Collapse show={open}>
+        <div id={panel} className="flex flex-col gap-3 pr-4 pb-4 pl-[60px]">
+          <p className="text-subhead text-ink-2">{recipe.subtitle}</p>
+          <ol className="list-decimal space-y-1.5 pl-5 text-subhead">
+            {recipe.steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+          <CodeBlock label={`${recipe.title} address`}>{url}</CodeBlock>
+          {recipe.sampleBody ? <CodeBlock label="Example body">{recipe.sampleBody}</CodeBlock> : null}
+          <div>
+            <Button size="sm" variant="tinted" icon={<Copy size={15} aria-hidden />} onClick={onCopy} aria-live="polite">
+              {copied ? 'Copied' : 'Copy address'}
+            </Button>
+          </div>
+        </div>
+      </Collapse>
+    </li>
+  );
+}
+
 export function ShortcutsScreen() {
-  const nav = useNavigate();
   const accounts = useAccounts();
   const categories = useCategories();
   const modes = useModes();
   const payees = usePayees();
   const rules = useRules();
 
-  const [keyState, setKeyState] = useState<StoredShortcutKey | null>(() =>
-    readStoredShortcutKey(),
-  );
+  const [keyState, setKeyState] = useState<StoredShortcutKey | null>(() => readStoredShortcutKey());
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [expandedRecipe, setExpandedRecipe] = useState<string | null>('quick-text');
   const [testInput, setTestInput] = useState('250 chai cash');
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [keyBusy, setKeyBusy] = useState(false);
+  const [confirm, setConfirm] = useState<'rotate' | 'revoke' | null>(null);
 
-  useEffect(() => {
-    if (!keyState) {
-      void ensureShortcutKey().then(setKeyState);
-    }
-  }, [keyState]);
-
-  const urls = useMemo(
-    () => captureEndpointUrls(),
-    [],
-  );
+  // No automatic key: the key lives on the device that made it, so minting one here on a second
+  // device would silently replace (and break) the one already pasted into the iPhone's shortcuts.
+  const urls = useMemo(() => captureEndpointUrls(), []);
 
   const livePreview = useMemo(() => {
     const parsed = parseQuickText(testInput, {
@@ -152,330 +199,165 @@ export function ShortcutsScreen() {
       setCopiedId(id);
       setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } catch {
-      // ignore clipboard errors
+      toast('Could not copy. Press and hold the text to copy it.', { tone: 'error' });
     }
   };
 
-  const handleRotateKey = async () => {
-    const next = await generateShortcutKey();
-    setKeyState(next);
+  const makeKey = async () => {
+    setKeyBusy(true);
+    try {
+      setKeyState(await generateShortcutKey());
+      toast('New shortcut key ready. Update your shortcuts with it.', { tone: 'info' });
+    } catch {
+      toast('Could not make a key. Check your connection and try again.', { tone: 'error' });
+    } finally {
+      setKeyBusy(false);
+    }
   };
 
-  const handleRevokeKey = async () => {
-    await revokeShortcutKey();
-    setKeyState(null);
+  const dropKey = async () => {
+    setKeyBusy(true);
+    try {
+      await revokeShortcutKey();
+      setKeyState(null);
+      toast('Shortcut key revoked. Shortcuts using it stop working.', { tone: 'info' });
+    } catch {
+      toast('Could not revoke the key. Check your connection and try again.', { tone: 'error' });
+    } finally {
+      setKeyBusy(false);
+    }
   };
 
   const handleSendTestToInbox = () => {
     const txn = captureQuickTextToInbox(testInput);
-    if (txn) {
-      setSavedNotice(`Saved "${txn.payee}" to your inbox for review.`);
-      setTimeout(() => setSavedNotice(null), 3500);
+    if (!txn) {
+      toast('That entry is already in your inbox.', { tone: 'info' });
+      return;
     }
+    toast(`Saved "${txn.payee}" to your review inbox`, {
+      action: { label: 'Undo', run: () => void remove('transactions', txn.id) },
+    });
   };
 
   return (
-    <Screen
-      title="Shortcuts & capture"
-      subtitle="Log from anywhere on your phone"
-      back
-    >
-      <Section
-        title="Live shorthand tester"
-        subtitle="Try natural phrases before wiring your shortcut"
-      >
-        <Card>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <TextField
-              label="Quick text phrase"
-              value={testInput}
-              onChange={(e) => setTestInput(e.target.value)}
-              placeholder="e.g. 250 chai cash"
-            />
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              {SAMPLE_PHRASES.map((sample) => (
-                <button
-                  key={sample}
-                  type="button"
-                  onClick={() => setTestInput(sample)}
-                  style={{
-                    padding: '4px 10px',
-                    borderRadius: 'var(--r-pill)',
-                    border: '1px solid var(--border-subtle)',
-                    background:
-                      testInput === sample ? 'var(--accent-soft)' : 'var(--bg-sunken)',
-                    color:
-                      testInput === sample ? 'var(--accent-ink)' : 'var(--ink-secondary)',
-                    fontSize: 'var(--text-xs)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  {sample}
-                </button>
-              ))}
-            </div>
-
-            {livePreview ? (
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 'var(--r-md)',
-                  background: 'var(--bg-sunken)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'baseline',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ fontWeight: 600, fontSize: 'var(--text-md)' }}>
-                    {livePreview.final.payee || 'Entry'}
-                  </div>
-                  <Amount
-                    value={livePreview.final.amount}
-                    kind={livePreview.final.kind}
-                    size="md"
-                    weight={600}
-                  />
-                </div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                  <Pill tone={livePreview.final.kind === 'income' ? 'positive' : 'neutral'}>
-                    {livePreview.final.kind}
-                  </Pill>
-                  <Pill>{livePreview.categoryName}</Pill>
-                  <Pill>{livePreview.accountName}</Pill>
-                  <Pill>{livePreview.modeName}</Pill>
-                  <Pill>{livePreview.parsed.date}</Pill>
-                  {(livePreview.final.tags ?? []).map((t) => (
-                    <Pill key={t} tone="accent">
-                      #{t}
-                    </Pill>
-                  ))}
-                  {livePreview.matchedRuleCount > 0 && (
-                    <Pill tone="accent">
-                      {livePreview.matchedRuleCount} rule
-                      {livePreview.matchedRuleCount === 1 ? '' : 's'} matched
-                    </Pill>
-                  )}
-                </div>
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    marginTop: 4,
-                  }}
-                >
-                  <span style={{ fontSize: 'var(--text-xs)', color: 'var(--ink-muted)' }}>
-                    Lands in your inbox with needs review
-                  </span>
-                  <Button size="sm" variant="primary" onClick={handleSendTestToInbox}>
-                    Save to inbox
-                  </Button>
-                </div>
-                {savedNotice && (
-                  <div
-                    role="status"
-                    style={{
-                      fontSize: 'var(--text-xs)',
-                      color: 'var(--pos-ink)',
-                      marginTop: 2,
-                    }}
-                  >
-                    {savedNotice}
-                  </div>
-                )}
-              </div>
+    <Screen title="Shortcuts" subtitle="Log from anywhere on your phone" back="Settings" backTo="/settings">
+      <Section title="Shortcut key" footer="Works only for capture. It cannot read or change the rest of your ledger.">
+        <Block>
+          <CodeBlock label="Shortcut key">{keyState ? keyState.key : 'No key on this device'}</CodeBlock>
+          {keyState ? null : (
+            <p className="text-subhead text-ink-2">
+              A key is shown only on the device that made it. If your shortcuts already work, leave this alone: making a new key here stops the old one.
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {keyState ? (
+              <>
+                <Button size="sm" variant="tinted" icon={<Copy size={15} aria-hidden />} onClick={() => void copyText('key', keyState.key)} aria-live="polite">
+                  {copiedId === 'key' ? 'Copied' : 'Copy key'}
+                </Button>
+                <Button size="sm" variant="plain" icon={<ArrowsClockwise size={15} aria-hidden />} disabled={keyBusy} onClick={() => setConfirm('rotate')}>
+                  Replace key
+                </Button>
+                <Button size="sm" variant="destructive-plain" disabled={keyBusy} onClick={() => setConfirm('revoke')}>
+                  Revoke
+                </Button>
+              </>
             ) : (
-              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--ink-muted)' }}>
-                Include a number to parse an amount (for example, "250 chai cash").
-              </div>
+              <Button size="sm" variant="primary" loading={keyBusy} onClick={() => void makeKey()}>
+                Make a shortcut key
+              </Button>
             )}
           </div>
-        </Card>
+        </Block>
       </Section>
 
-      <Section
-        title="Shortcut key"
-        subtitle="Scoped only to /capture/* — cannot read or modify your full ledger"
-      >
-        <Card>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div
-              style={{
-                fontFamily: 'var(--font-mono)',
-                fontSize: 'var(--text-xs)',
-                padding: '10px 12px',
-                borderRadius: 'var(--r-md)',
-                background: 'var(--bg-sunken)',
-                wordBreak: 'break-all',
-                color: 'var(--ink-primary)',
-              }}
-            >
-              {keyState ? keyState.key : 'No active shortcut key'}
-            </div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {keyState ? (
-                <>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    icon={<Icon name="copy" size={15} />}
-                    onClick={() => copyText('key', keyState.key)}
-                  >
-                    {copiedId === 'key' ? 'Copied key' : 'Copy key'}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={<Icon name="refresh" size={15} />}
-                    onClick={handleRotateKey}
-                  >
-                    Rotate key
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={handleRevokeKey}>
-                    Revoke
-                  </Button>
-                </>
-              ) : (
-                <Button size="sm" variant="primary" onClick={handleRotateKey}>
-                  Generate shortcut key
-                </Button>
-              )}
-            </div>
+      <Section title="Recipes" footer="Open one for the steps and the address to paste into Shortcuts.">
+        <ul>
+          {RECIPES.map((recipe) => (
+            <RecipeItem
+              key={recipe.id}
+              recipe={recipe}
+              url={urls[recipe.endpointKey]}
+              open={expandedRecipe === recipe.id}
+              copied={copiedId === recipe.id}
+              onToggle={() => setExpandedRecipe(expandedRecipe === recipe.id ? null : recipe.id)}
+              onCopy={() => void copyText(recipe.id, urls[recipe.endpointKey])}
+            />
+          ))}
+        </ul>
+      </Section>
+
+      <Section title="Try a phrase" footer="See how a quick entry is read before you wire up a shortcut.">
+        <Block>
+          <TextField
+            label="Quick entry"
+            value={testInput}
+            onChange={(e) => setTestInput(e.target.value)}
+            placeholder="250 chai cash"
+            autoComplete="off"
+            enterKeyHint="done"
+          />
+          <div role="group" aria-label="Example phrases" className="flex flex-wrap gap-2">
+            {SAMPLE_PHRASES.map((sample) => (
+              <Chip key={sample} selected={testInput === sample} onClick={() => setTestInput(sample)}>
+                {sample}
+              </Chip>
+            ))}
           </div>
-        </Card>
-      </Section>
+        </Block>
 
-      <Section
-        title="Apple Shortcuts gallery"
-        subtitle="Tap a recipe for step-by-step instructions and ready-to-paste URL"
-      >
-        <List>
-          {RECIPES.map((recipe) => {
-            const open = expandedRecipe === recipe.id;
-            const endpointUrl = urls[recipe.endpointKey];
-            return (
-              <div key={recipe.id}>
-                <Row
-                  leading={
-                    <div
-                      style={{
-                        width: 36,
-                        height: 36,
-                        borderRadius: 'var(--r-md)',
-                        background: 'var(--accent-soft)',
-                        color: 'var(--accent-ink)',
-                        display: 'grid',
-                        placeItems: 'center',
-                      }}
-                    >
-                      <Icon name="sparkle" size={18} />
-                    </div>
-                  }
-                  title={recipe.title}
-                  subtitle={`${recipe.trigger} · ${recipe.method}`}
-                  onClick={() => setExpandedRecipe(open ? null : recipe.id)}
-                  chevron
-                />
-                {open && (
-                  <div
-                    style={{
-                      padding: '0 16px 16px 16px',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 10,
-                    }}
-                  >
-                    <p
-                      style={{
-                        margin: 0,
-                        fontSize: 'var(--text-sm)',
-                        color: 'var(--ink-secondary)',
-                      }}
-                    >
-                      {recipe.subtitle}
-                    </p>
-                    <ol
-                      style={{
-                        margin: 0,
-                        paddingLeft: 18,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: 6,
-                        fontSize: 'var(--text-sm)',
-                        color: 'var(--ink-primary)',
-                      }}
-                    >
-                      {recipe.steps.map((step, idx) => (
-                        <li key={idx}>{step}</li>
-                      ))}
-                    </ol>
-
-                    <div
-                      style={{
-                        padding: 10,
-                        borderRadius: 'var(--r-md)',
-                        background: 'var(--bg-sunken)',
-                        fontFamily: 'var(--font-mono)',
-                        fontSize: 'var(--text-xs)',
-                        wordBreak: 'break-all',
-                      }}
-                    >
-                      {endpointUrl}
-                    </div>
-
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        icon={<Icon name="copy" size={15} />}
-                        onClick={() => copyText(recipe.id, endpointUrl)}
-                      >
-                        {copiedId === recipe.id ? 'Copied URL' : 'Copy endpoint URL'}
-                      </Button>
-                      {recipe.id === 'sms-automation' && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => nav('/settings/sms')}
-                        >
-                          Open SMS setup guide
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                )}
+        <div className="border-t-[0.5px] border-hairline">
+          {livePreview ? (
+            <Block>
+              <div className="flex items-baseline justify-between gap-3">
+                <p className="min-w-0 text-headline font-semibold break-words">{livePreview.final.payee || 'Entry'}</p>
+                <Amount value={livePreview.final.amount} kind={livePreview.final.kind} size="title" />
               </div>
-            );
-          })}
-        </List>
+              <div className="flex flex-wrap gap-1.5">
+                <Pill tone={livePreview.final.kind === 'income' ? 'positive' : 'neutral'}>{livePreview.final.kind === 'income' ? 'Income' : 'Expense'}</Pill>
+                <Pill>{livePreview.categoryName}</Pill>
+                <Pill>{livePreview.accountName}</Pill>
+                <Pill>{livePreview.modeName}</Pill>
+                <Pill>{fmtDateShort(livePreview.parsed.date)}</Pill>
+                {(livePreview.final.tags ?? []).map((t) => (
+                  <Pill key={t} tone="accent">
+                    #{t}
+                  </Pill>
+                ))}
+                {livePreview.matchedRuleCount > 0 ? <Pill tone="accent">{plural(livePreview.matchedRuleCount, 'rule')} matched</Pill> : null}
+              </div>
+              <Button variant="primary" icon={<PaperPlaneTilt size={17} weight="bold" aria-hidden />} onClick={handleSendTestToInbox}>
+                Save to inbox
+              </Button>
+            </Block>
+          ) : (
+            <Block>
+              <p className="text-subhead text-ink-2">Include an amount to see it read, for example "250 chai cash".</p>
+            </Block>
+          )}
+        </div>
       </Section>
 
-      <Section title="SMS & clipboard">
-        <List>
-          <Row
-            leading={<Icon name="inbox" size={18} />}
-            title="Bank & UPI SMS setup"
-            subtitle="4-step iPhone automation walkthrough and SMS parser tester"
-            onClick={() => nav('/settings/sms')}
-            chevron
-          />
-          <Row
-            leading={<Icon name="filter" size={18} />}
-            title="Categorisation rules"
-            subtitle="Auto-assign categories, tags, and review status on incoming captures"
-            onClick={() => nav('/settings/rules')}
-            chevron
-          />
-        </List>
+      <Section title="More ways to capture">
+        <Row icon={<Tray size={17} aria-hidden />} title="Bank and UPI SMS" subtitle="A four-step iPhone automation and a message tester" to="/settings/sms" />
+        <Row icon={<Funnel size={17} aria-hidden />} title="Rules" subtitle="Set a category, tags or review status on new captures" to="/settings/rules" />
       </Section>
+
+      <ActionSheet
+        open={confirm !== null}
+        onClose={() => setConfirm(null)}
+        title={confirm === 'revoke' ? 'Revoke the shortcut key?' : 'Replace the shortcut key?'}
+        message={
+          confirm === 'revoke'
+            ? 'Shortcuts using this key stop working until you make a new one.'
+            : 'The old key stops working. Paste the new one into each shortcut.'
+        }
+        actions={[
+          confirm === 'revoke'
+            ? { label: 'Revoke key', tone: 'destructive', onSelect: () => void dropKey() }
+            : { label: 'Replace key', tone: 'destructive', onSelect: () => void makeKey() },
+        ]}
+      />
     </Screen>
   );
 }

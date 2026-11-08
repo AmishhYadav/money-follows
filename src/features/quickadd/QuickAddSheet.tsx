@@ -11,7 +11,7 @@ import { ArrowsDownUp, CaretDown, DotsThreeCircle, Star, X } from '@phosphor-ico
 import { displayExpr, evaluate, exprFromMinor, hasOperator, pressKey, type Key } from '@core/calc.ts';
 import { addDays, localMinutesOf, weekdayOf } from '@core/dates.ts';
 import { payeeKey } from '@core/text.ts';
-import { convert, formatMoney } from '@core/money.ts';
+import { convert, formatMoney, parseAmount } from '@core/money.ts';
 import { suggestCategories, type HistoryItem } from '@core/predict.ts';
 import type { Category, Template, Transaction, TxnKind } from '@core/types.ts';
 import { useDB } from '@/data/store';
@@ -167,6 +167,25 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
 
   const fx = useFxRate(currency, date, fmt.currency);
   const amount = evaluate(expr, currency);
+
+  // A transfer between accounts in different currencies records what arrives, never a silent guess.
+  const fromCurrency = accounts.find((a) => a.id === accountId)?.currency ?? currency;
+  const toCurrency = accounts.find((a) => a.id === toAccountId)?.currency ?? fromCurrency;
+  const crossCurrency = kind === 'transfer' && !!accountId && !!toAccountId && fromCurrency !== toCurrency;
+  const transferFx = useFxRate(fromCurrency, date, toCurrency);
+  const toAmountInput = useRef<HTMLInputElement>(null);
+  const [toAmountText, setToAmountText] = useState(() => {
+    const startTo = accounts.find((a) => a.id === start.to_account_id)?.currency;
+    return start.to_amount && startTo ? exprFromMinor(start.to_amount, startTo) : '';
+  });
+  // A stored amount (editing) holds only while the amount and accounts it was for are unchanged.
+  const [toAmountTouched, setToAmountTouched] = useState(false);
+  const keepToText = toAmountTouched || ((amount ?? 0) === start.amount && accountId === start.account_id && toAccountId === start.to_account_id);
+  const shownToText = keepToText ? toAmountText : '';
+  const typedToAmount = crossCurrency && shownToText.trim() ? parseAmount(shownToText, toCurrency) : null;
+  const estimatedToAmount =
+    crossCurrency && amount && transferFx.rate && transferFx.rate > 0 ? convert(amount, transferFx.rate, fromCurrency, toCurrency) : null;
+  const toAmount = crossCurrency ? (typedToAmount && typedToAmount > 0 ? typedToAmount : estimatedToAmount) : null;
   const fxRate = editing && currency === start.currency && date === start.date ? start.fx_rate ?? fx.rate ?? undefined : fx.rate ?? undefined;
   const needsFxRate = currency.toUpperCase() !== fmt.currency.toUpperCase() && !(Number.isFinite(fxRate) && (fxRate ?? 0) > 0);
   const account = accounts.find((a) => a.id === accountId);
@@ -181,7 +200,7 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
     category_id: categoryId,
     account_id: accountId,
     to_account_id: toAccountId,
-    to_amount: start.to_amount,
+    to_amount: toAmount,
     mode_id: modeId,
     payee,
     note,
@@ -266,6 +285,12 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
     }
     if (needsFxRate) {
       if (!fx.loading) void fx.refresh();
+      haptic('warning');
+      return;
+    }
+    if (crossCurrency && !toAmount) {
+      // The caption under the field already says why; take the user there.
+      toAmountInput.current?.focus();
       haptic('warning');
       return;
     }
@@ -498,6 +523,39 @@ export function QuickAddForm({ prefill }: { prefill: QuickAddPrefill | null }) {
               </div>
               <AccountRow label="To" account={toAccount} onClick={() => setPicker('to')} />
             </div>
+            {crossCurrency ? (
+              <div className="px-4 py-2.5">
+                <label className="flex min-h-11 items-center gap-3">
+                  <span className="w-24 shrink-0 text-footnote font-medium text-ink-2">Arrives as</span>
+                  <span className="num-money text-body text-ink-2" aria-hidden>
+                    {formatMoney(0, { currency: toCurrency, format: fmt.format }).replace(/[\d.,\s]/g, '')}
+                  </span>
+                  <input
+                    ref={toAmountInput}
+                    value={hideAmounts && shownToText ? '••••' : shownToText}
+                    onChange={(e) => {
+                      setToAmountTouched(true);
+                      setToAmountText(e.target.value.replace(/[^\d.,]/g, ''));
+                    }}
+                    readOnly={hideAmounts}
+                    inputMode="decimal"
+                    enterKeyHint="done"
+                    autoComplete="off"
+                    aria-label={`Amount that arrives in ${toAccount?.name ?? toCurrency}`}
+                    placeholder={hideAmounts ? '••••' : estimatedToAmount ? exprFromMinor(estimatedToAmount, toCurrency) : '0'}
+                    onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                    className="num-money min-w-0 flex-1 bg-transparent text-right text-body outline-none placeholder:text-ink-3"
+                  />
+                </label>
+                <p className="text-right text-caption text-ink-3">
+                  {typedToAmount
+                    ? 'The exact amount you entered'
+                    : transferFx.rate
+                      ? `Estimate at 1 ${fromCurrency} = ${Number(transferFx.rate.toFixed(4))} ${toCurrency}${transferFx.source === 'fallback' ? ' (reference rate)' : ''}. Type the real amount if you know it.`
+                      : 'No exchange rate yet. Type the amount that arrived.'}
+                </p>
+              </div>
+            ) : null}
             <SlotField slotKey="goal" draft={draft} amount={amount ?? 0} value={slotValues.goal} onChange={(v) => setSlotValues((s) => ({ ...s, goal: v }))} />
           </div>
         ) : (

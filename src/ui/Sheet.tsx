@@ -448,6 +448,9 @@ export function Sheet({ open, onClose, title, ariaLabel, leading, trailing, size
       <div
         ref={panel}
         tabIndex={-1}
+        // Once the parent closes it, the sheet only animates away: a second tap on Save during the
+        // exit must not save twice.
+        inert={!open}
         className={`${panelClass} flex flex-col overflow-hidden bg-elevated shadow-[0_0_0_0.5px_var(--color-edge),0_30px_80px_-24px_oklch(0.12_0.01_50/0.5)] outline-none`}
       >
         <div

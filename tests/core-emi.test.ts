@@ -129,3 +129,27 @@ describe('loanProgress', () => {
     expect(loanInput({ ...loan, annual_rate: '12.0000' as unknown as number }).annualRate).toBe(12);
   });
 });
+
+describe('an EMI that never pays the loan off', () => {
+  // ₹1,00,000 at 12% a year costs ₹1,000 interest a month; a fixed EMI of ₹500 never touches the principal.
+  const input = { principal: 10_000_000, annualRate: 12, months: 12, emi: 50_000, startDate: '2026-01-15' };
+
+  it('has no payoff date and says so', () => {
+    const s = emiSchedule(input);
+    expect(s.neverPaysOff).toBe(true);
+    expect(s.payoff).toBeNull();
+    expect(s.rows[s.rows.length - 1].closing).toBe(10_000_000);
+  });
+
+  it('carries through loanProgress', () => {
+    const p = loanProgress({ principal: 10_000_000, annual_rate: 12, tenure_months: 12, emi: 50_000, start_date: '2026-01-15', prepayments: [] }, '2026-06-01');
+    expect(p.payoff).toBeNull();
+    expect(p.schedule.neverPaysOff).toBe(true);
+  });
+
+  it('a normal loan still has a payoff date and no flag', () => {
+    const s = emiSchedule({ principal: 10_000_000, annualRate: 12, months: 12, startDate: '2026-01-15' });
+    expect(s.neverPaysOff).toBe(false);
+    expect(s.payoff).toBe('2027-01-15');
+  });
+});

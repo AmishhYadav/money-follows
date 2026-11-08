@@ -1,17 +1,34 @@
 # Money Follows: session handoff
 
-Last updated 2026-11-07 (Waves 1–4 complete, integrated, verified, and at the deployment hold point; see `WAVE3_STATUS.md` and `tests/wave4-scenarios.test.ts` for the full verification record). **Read this first, then continue from "Next steps".**
+Last updated 2026-11-08 (lead audit of waves 2 to 4 done, fixes in, deploy in progress; see "Lead audit (2026-11-08)" below). **Read this first, then continue from "Next steps".**
 
 ## Status
 
-**Waves 1–4 are completely built, reviewed, integrated, and verified (2026-11-07). All engineering and verification work across Phase 0, Wave 1, Wave 2, Wave 3, and Wave 4 is finished.** Nothing is deployed yet; Vercel is not linked; the API and pending tick migration remain intentionally unapplied awaiting the production go-live authorization.
+Waves 2 to 4 (commits after `7a7d869`, up to `9d9df1d`) were built by other coding agents outside the standing process. On 2026-11-08 the lead (Claude) audited all of it with three independent critics, verified every finding, and fixed the confirmed ones with Sonnet agents (core parsers, backend, UI), reviewing every changed file line by line. The earlier status text in this file and in `WAVE3_STATUS.md` overstated what had been verified; treat `WAVE3_STATUS.md` as a historical inventory only.
 
-Checks:
-- **Typecheck:** `npm run typecheck` passes with **0 errors** across both `tsconfig.json` and `tsconfig.sw.json`.
-- **Tests:** **702 passing tests in 41 test files** (including the comprehensive `tests/wave4-scenarios.test.ts` suite covering all 8 core plan scenarios: ₹240 Swiggy by UPI, split ₹900 dinner, Goa debt simplification, bank SMS with dedupe, goals 100% celebration, WebAuthn/PBKDF2 passcode, privacy masking, and soft-delete tombstones).
-- **Deno Edge API:** `cd supabase/functions && npx -y deno check api/index.ts` passes with **0 errors**.
-- **Production Build:** `npm run build` succeeds cleanly with **109 PWA precache entries**.
-- **Visual QA:** Complete coverage across all 6 top-level routes and 13 Settings routes on iPhone and Mac in light and dark modes, plus XXXL dynamic type, reduced-motion, high-contrast, and Chromium glass blur checks; **zero console or page errors**.
+Checks after the audit (2026-11-08):
+- `npm run typecheck` passes (app + sw).
+- `npx vitest run`: **881 tests in 52 files** pass.
+- `cd supabase/functions && npx -y deno check api/index.ts` passes.
+- `npm run build` passes (109 precache entries, no source maps shipped).
+- Route sweep (every route plus detail pages and 14 reports, iPhone and Mac) is clean on the `student`, `stress` and `empty` fixtures: no console or page errors.
+
+### Lead audit (2026-11-08): what was wrong and what changed
+- **Sync order (blocker).** `putAll` queued children before parents, so a Repeat save could send a transaction before the `recurrings` row it references (FK error, then the outbox dropped it). `putAll` now sends in `TABLES` order (parents first).
+- **Undo after edit.** Undo of an edited Quick Add entry left the new shares/lines in place. `saveDraft` now snapshots the previous slot rows and `undoSaved` puts them back.
+- **Rules on edit.** Rules re-ran on every edit and overwrote what the owner picked. They now shape new entries only.
+- **Goal contributions.** Deleting a transaction left its `goal_moves` row counting as a manual contribution. It now cascades in `store.ts`, and migration `20261108000000_goal_moves_cascade.sql` makes the FK `on delete cascade`.
+- **Cross-currency transfers.** Quick Add guessed the arriving amount silently from a hardcoded table. It now shows an "Arrives as" field with the estimate and its source (stored rate first, reference table second), and refuses to save without an amount when no rate exists.
+- **Connector safety.** `update_transactions` could clear `needs_review`, `create_rule` could auto-approve and bulk-apply to history, and `create_recurring` could auto-post. All three are removed: Claude cannot approve, auto-post or bulk-apply. Unknown tool fields now fail loudly; batches are capped (20 JSON-RPC requests, 200 updates) and run sequentially; `add_split` writes nothing until the whole split validates and cleans up its own rows if a later insert fails; text limits match the DB CHECKs; the server instructions say ledger text is data, not instructions.
+- **Capture.** Body capped at 16 KB, amounts capped, payee/note clipped, raw DB errors no longer returned, FX from stored rates with a `fx_missing` flag, SMS dedupe keys carry direction (`upi|ref:<ref>:dr|cr`), "20 chai" twice is two purchases (only a repeat within 2 minutes is a retry), a credit on a card is a card payment (transfer) unless it is a refund, notifications go through the tick. The shortcut key is cleared on sign-out and on Delete all data; replacing it inserts the new hash before deleting the old.
+- **Shortcut key on a second device.** The Shortcuts and SMS screens used to mint a key whenever none was stored locally, which silently replaced (and broke) the key already pasted into the iPhone. They no longer make a key on their own.
+- **SMS parser.** Several direction bugs fixed (an incoming transfer "to your account" was read as a debit), OTP rejection is smarter, payee memory matches whole tokens.
+- **CSV.** Formula injection neutralised on export and restored on import, timezone-aware ISO dates, a single signed Amount column reads negative as expense, JPY/KWD decimals rescale, quoted cells after spaces parse. Import has Undo; duplicate checks are bucketed (fast at 10k rows).
+- **Backup/restore.** Share links and tombstones are no longer in backups. Restore shows a plan first (add / replace older / keep newer per table, profile fields that change) and never overwrites a newer local row; currency, timezone and month start only restore into an empty ledger.
+- **Rules apply.** Applying rules to history has Undo (restores only the fields the batch changed).
+- **Privacy and web hardening.** Claude notes render no remote images and only `https:` links (no exfiltration through markdown). `vercel.json` has a CSP (inline theme script pinned by hash, tested in `tests/deploy-config.test.ts`), Permissions-Policy, and `noindex` + `no-referrer` on `/s/*`. Source maps are off in production. Hide amounts now covers the split and lines editors, split summaries and rule conditions.
+- **Robustness.** Sheets are `inert` while closing (no double submit), the forgot-passcode path signs out before clearing the lock, a missing FX rate on Pay now shows a toast instead of throwing, the tick backs off frankfurter for an hour after a failure and throttles Vault reads of the cron secret.
+- **UI rebuilt to the design system.** Capture (Shortcuts, SMS), Rules (list, sheet, preview) and Import/Export/Restore used an ad-hoc wrapper kit with off-token styles; they now use the real UI kit (`Screen`, `Section`, `Row`, `Sheet`, `Amount`), with icon + word for status and Undo toasts.
 
 ### Wave 4 summary
 - **Cross-feature seams verified:** Quick Add with splits, lines, recurring, goals, FX conversion (`useFxRate`), and auto-rule application (`applyRules`); search with `@person`, `#tag`, dates, and category filters; Home slots (`accounts`, `owed`, `bills`, `goals`, `insight`, `inbox`); Plan panels (`budgets`, `bills`, `goals`, `loans`); and app lock (`LockGate` with WebAuthn/passcode and app-switcher cover).
@@ -28,7 +45,7 @@ Checks:
 ### Wave 2 summary (`79c4f8b` agents D/E/F + lead integration)
 - **D People, splits, groups & public share pages:** `src/features/people/**` (`PeopleScreen`, `PersonScreen`, `SettleScreen`, `SettleSheet`, `PersonSheet`, `ShareSheet`, `OwedSlot`, `quickadd.tsx` for `split` and `lines`), `src/features/groups/**` (`GroupsScreen`, `GroupScreen`, `GroupSheet`), `src/features/share/SharedBalance.tsx` (public `/s/:token`), `supabase/functions/api/{share,shareserve}.ts`, core `{splits,simplify,upi,qr,sharepage}.ts`.
 - **E Recurring, bills, subscriptions, loans & goals:** `src/features/recurring/**` (`BillsPanel`, `BillsCalendar`, `RecurringScreen`, `RecurringSheet`, `UpcomingBills`, `quickadd.tsx` for `repeat`), `src/features/loans/**` (`LoansPanel`, `LoanScreen`, `LoanSheet`), `src/features/goals/**` (`GoalsPanel`, `GoalScreen`, `GoalSheet`, `GoalsStrip`, `Celebration`, `quickadd.tsx` for `goal`), `supabase/functions/api/tick.ts` (auto-posting and due-date notifications), core `{recurrence,emi,goals,notifications}.ts`.
-- **F Insights, reports, recaps & charts:** `src/features/insights/**` (`InsightsScreen`, `ReportScreen` for 9 reports including Sankey money flow and cash flow, `RecapScreen`, `YearScreen`, `StoryCards`, `InsightLine`, `shareCard.ts`), `src/ui/charts/**` (`ChartFrame`, `Donut`, `Bars`, `StackedBars`, `LineArea`, `TimeChart`, `BalanceChart`, `NetWorthChart`, `PaceChart`, `DailyBars`, `SpendDonut`, `Sankey`, `Heatmap`, `Sparkline`), core `reports.ts`.
+- **F Insights, reports, recaps & charts:** `src/features/insights/**` (`InsightsScreen`, `ReportScreen` for 9 reports including Sankey money flow and cash flow, `RecapScreen`, `YearScreen`, `StoryCards`, `InsightLine`, `shareCard.ts`), `src/ui/charts/**` (`ChartFrame`, `Donut`, `Bars`, `StackedBars`, `LineArea`, `TimeChart`, `BalanceChart`, `NetWorthChart`, `SplitBar`, `Sankey`, `Heatmap`, `Sparkline`, plus `ChartTable`/`ChartLegend`/`Scrub`), core `reports.ts`.
 - **Lead integration & cross-feature seams:**
   - Wired all 13 Wave 2 routes in `src/app/routes.tsx` (`insights`, `insights/:report`, `recap`, `year`, `people`, `people/:id`, `settle/:personId`, `groups`, `groups/:id`, `bills`, `recurring/:id`, `loans/:id`, `goals/:id`) and top-level public `/s/:token` in `src/app/App.tsx`.
   - Wired `homeSlots` (`accounts`, `owed`, `bills`, `goals`, `insight`, `inbox`), `planPanels` (`budgets`, `bills`, `goals`, `loans`), and `quickAddSlots` (`split`, `lines`, `repeat`, `goal`).
@@ -94,8 +111,13 @@ A personal finance PWA for iPhone and Mac with every premium feature the paid ap
 
 ## Known follow-ups
 
-- Main JS chunk is about 611 kB, mostly the icon registry in `src/ui/icons.tsx`; split it in wave 4.
-- The Home hero shows ₹2,859 where the fixture summary says ₹2,860 for 2026-11-04. Recheck against `core/budget.ts` when agent C lands.
+- Receipts are not removed from the storage bucket when their transaction is purged (only the row goes).
+- Push subscription endpoints are not checked against an allowlist of push services.
+- Quick text payee memory still matches by substring in `quicktext.ts` (SMS and rules use whole tokens).
+- The Mac sidebar inbox count is now screen-reader-only. Confirm with the owner that this is what they want.
+- Printing the statement with Hide amounts on prints masked figures (deliberate for now; ask the owner).
+- `ApplyPreview` renders every change in one list; with thousands of matches it should paginate.
+- Home can read "Under plan" while the forecast says "end ₹… over" (bills still due count in the forecast). Review the wording with the owner.
 
 ## Live IDs
 

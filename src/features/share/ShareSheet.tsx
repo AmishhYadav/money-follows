@@ -89,7 +89,12 @@ export function ShareSheet({ open, onClose, subject }: { open: boolean; onClose:
     if (!link) return;
     const stamp = revokeShareLink(link.id);
     haptic('warning');
-    if (stamp) toast('Link stopped. The page no longer opens.', { action: { label: 'Undo', run: () => restore('share_links', link.id) } });
+    // Offline, the revoke is only queued: the page keeps opening until it reaches the server.
+    const live = typeof navigator === 'undefined' || navigator.onLine !== false;
+    if (stamp)
+      toast(live ? 'Link stopped. The page no longer opens.' : 'Link stopped here. It stops working once you are back online and synced.', {
+        action: { label: 'Undo', run: () => restore('share_links', link.id) },
+      });
   };
 
   const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -173,7 +178,7 @@ export function ShareSheet({ open, onClose, subject }: { open: boolean; onClose:
         open={confirmStop}
         onClose={() => setConfirmStop(false)}
         title={`Stop sharing with ${name}?`}
-        message="Their page stops opening right away. You can undo this, or send a new link any time."
+        message={offline ? 'Their page stops opening once your changes sync. You can undo this, or send a new link any time.' : 'Their page stops opening right away. You can undo this, or send a new link any time.'}
         actions={[{ label: 'Stop sharing', tone: 'destructive', onSelect: stop }]}
       />
     </>
